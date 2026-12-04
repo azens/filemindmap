@@ -608,6 +608,7 @@ struct App {
     zoom: f32,
     pan: Vec2,
     request_fit: bool,
+    frames: u32,
     hover: Option<usize>,
     last_canvas: Option<Rect>,
     preview: PreviewState,
@@ -641,6 +642,7 @@ impl App {
             zoom: 1.0,
             pan: Vec2::ZERO,
             request_fit: true,
+            frames: 0,
             hover: None,
             last_canvas: None,
             preview: PreviewState::default(),
@@ -960,6 +962,11 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         // eframe 会在系统主题变化时把偏好打回 System，这里每帧重申一次
         ctx.set_theme(self.theme.pref());
+        // 终端启动的二进制默认不是活跃应用，前几帧主动请求一次焦点
+        self.frames += 1;
+        if self.frames <= 3 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
         if let Some(p) = self.pending_note.take() {
             self.open_note(p, &ctx, frame);
         }
@@ -988,17 +995,14 @@ impl eframe::App for App {
         };
 
         egui::Panel::top("bar").show(ui, |ui| {
+            // 不在这里铺全宽的拖动感应用：egui 的 ui.interact 会抢掉按钮的命中，
+            // 表现为整条工具栏点不动。拖窗交给系统标题栏条带。
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.style_mut().spacing.item_spacing.x = 6.0;
 
-                // 左侧让开系统红黄绿；空白处可拖动窗口
-                let (lead_rect, lead_resp) =
-                    ui.allocate_exact_size(vec2(lead, 22.0), Sense::drag());
-                if lead_resp.drag_started() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                }
-                let _ = lead_rect;
+                // 纯占位：让开系统红黄绿，不接收任何指针事件
+                ui.add_space(lead);
 
                 let edit = ui.add(
                     egui::TextEdit::singleline(&mut self.path_input)
@@ -1085,15 +1089,6 @@ impl eframe::App for App {
                 });
             });
 
-            // 顶部工具栏也能拖窗口
-            let bar = ui.interact(
-                ui.max_rect(),
-                ui.scope_id().with("bar-drag"),
-                Sense::click_and_drag(),
-            );
-            if bar.drag_started() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-            }
             ui.add_space(6.0);
         });
 
