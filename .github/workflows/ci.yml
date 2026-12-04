@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  # 编辑器脚本是 include_str! 编进二进制的，产物必须和源码一致，
+  # 否则别人 clone 下来能编译，但跑的是旧的编辑器。
+  editor-bundle:
+    name: Editor bundle in sync
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Rebuild and compare
+        run: |
+          npm ci --prefix web
+          npm run build --prefix web
+          if ! git diff --quiet -- web/dist/editor.js; then
+            echo "::error::web/dist/editor.js 与 web/src 不同步，请本地执行 (cd web && npm run build) 后提交"
+            git diff --stat -- web/dist/editor.js
+            exit 1
+          fi
+          echo "编辑器产物与源码一致"
+
+  check:
+    name: Format · Clippy · Test
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci
+
+      - name: cargo fmt
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        run: cargo clippy --all-targets --release -- -D warnings
+
+      - name: cargo test
+        run: cargo test --release
+
+      - name: cargo build
+        run: cargo build --release
+
+      - name: Smoke test (启动即退出的布局导出)
+        run: FMM_DUMP=1 ./target/release/filemindmap . | head -5

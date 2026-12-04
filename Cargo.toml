@@ -1,0 +1,22 @@
+[package]
+name = "filemindmap"
+version = "0.1.0"
+edition = "2024"
+description = "把文件夹投影成一张思维导图。纯 Rust，单二进制，无 Electron"
+license = "MIT"
+repository = "https://github.com/azens/filemindmap"
+keywords = ["file-manager", "mindmap", "egui", "markdown"]
+categories = ["gui"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[dependencies]
+eframe = "0.38.0"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+notify = "9.0.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+wry = "0.58.2"

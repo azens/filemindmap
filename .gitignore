@@ -1,0 +1,14 @@
+# Rust
+/target
+**/*.rs.bk
+
+# 前端
+/web/node_modules
+
+# 打包产物
+*.dmg
+*.app
+/FileMindMap.app
+
+# 系统
+.DS_Store

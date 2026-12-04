@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
+  body {
+    font: 13px -apple-system, "SF Pro Text", "PingFang SC", system-ui, sans-serif;
+    color: #1c212b;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+  body.dark { color: #e4e9f3; }
+
+  /* 视口就是面板本身：Rust 侧把 WebView 缩到预留留白内，这里填满即可 */
+  #panel {
+    position: fixed;
+    inset: 0;
+    display: flex; flex-direction: column;
+    background: #ffffff;
+    border: 1px solid #dfe3ec;
+    border-radius: 14px;
+    box-shadow: 0 24px 64px rgba(12, 16, 26, .28), 0 2px 8px rgba(12,16,26,.10);
+    overflow: hidden;
+  }
+  body.dark #panel {
+    background: #14161c;
+    border-color: #2b3140;
+    box-shadow: 0 24px 64px rgba(0,0,0,.55), 0 2px 8px rgba(0,0,0,.35);
+  }
+
+
+  header {
+    display: flex; align-items: center; gap: 10px;
+    padding: 11px 14px;
+    border-bottom: 1px solid #eef1f6;
+  }
+  body.dark header { border-bottom-color: #222630; }
+
+  .meta { min-width: 0; flex: 1; }
+  #title {
+    font-weight: 600; font-size: 13px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  #path {
+    font-size: 10.5px; color: #8b93a3; margin-top: 2px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    direction: rtl; text-align: left;
+  }
+
+  .right { display: flex; align-items: center; gap: 8px; }
+  #hint {
+    font-size: 10.5px; color: #4a9b6e;
+    opacity: 0; transition: opacity .25s ease;
+  }
+  body.dark #hint { color: #6fcf9b; }
+  #close {
+    all: unset; cursor: pointer;
+    width: 24px; height: 24px; border-radius: 6px;
+    display: grid; place-items: center;
+    color: #8b93a3; font-size: 13px;
+  }
+  #close:hover { background: #f0f3f8; color: #1c212b; }
+  body.dark #close:hover { background: #232833; color: #e4e9f3; }
+
+  #editor { flex: 1; min-height: 0; overflow: hidden; }
+  #editor .cm-editor { height: 100%; }
+
+  footer {
+    display: flex; justify-content: space-between;
+    padding: 7px 14px;
+    border-top: 1px solid #eef1f6;
+    font-size: 10.5px; color: #9aa2b1;
+    user-select: none;
+  }
+  body.dark footer { border-top-color: #222630; color: #6b7484; }
+
+  kbd {
+    font: inherit; font-size: 10px;
+    padding: 1px 5px; border-radius: 4px;
+    background: #f0f3f8; border: 1px solid #e0e5ee;
+  }
+  body.dark kbd { background: #232833; border-color: #303747; }
+</style>
+</head>
+<body class="dark">
+  <div id="panel">
+    <header>
+      <div class="meta">
+        <div id="title">备注</div>
+        <div id="path"></div>
+      </div>
+      <div class="right">
+        <span id="hint">已保存</span>
+        <button id="close" title="关闭">✕</button>
+      </div>
+    </header>
+    <div id="editor"></div>
+    <footer>
+      <span>Markdown · 输入即保存</span>
+      <span><kbd>Esc</kbd> 关闭 · <kbd>⌘↵</kbd> 保存并关闭</span>
+    </footer>
+  </div>
+<script>__BUNDLE__</script>
+</body>
+</html>
