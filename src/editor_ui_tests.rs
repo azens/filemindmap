@@ -46,6 +46,7 @@ fn capture(harness: &mut Harness<'_, crate::App>, name: &str) {
 
 #[test]
 fn file_formats_save_exact_utf8_only_on_command_s() {
+    let _render_guard = crate::ui_test_support::rendering_guard();
     for (extension, edited) in [
         ("md", "# 标题 🦀\n\n**café** 与 `code`\n"),
         ("txt", "plain 中文\nnaïve 👩‍💻\n"),
@@ -91,6 +92,7 @@ fn file_formats_save_exact_utf8_only_on_command_s() {
 
 #[test]
 fn dirty_file_close_cancel_discard_and_save_preserve_the_chosen_content() {
+    let _render_guard = crate::ui_test_support::rendering_guard();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("workspace");
     std::fs::create_dir(&root).unwrap();
@@ -140,6 +142,7 @@ fn dirty_file_close_cancel_discard_and_save_preserve_the_chosen_content() {
 
 #[test]
 fn unicode_search_selection_replace_and_save_from_replace_field() {
+    let _render_guard = crate::ui_test_support::rendering_guard();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("workspace");
     std::fs::create_dir(&root).unwrap();
@@ -224,6 +227,7 @@ fn unicode_search_selection_replace_and_save_from_replace_field() {
 
 #[test]
 fn offscreen_utf8_search_scrolls_to_visible_selection_and_saves() {
+    let _render_guard = crate::ui_test_support::rendering_guard();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("workspace");
     std::fs::create_dir(&root).unwrap();
@@ -293,6 +297,7 @@ fn offscreen_utf8_search_scrolls_to_visible_selection_and_saves() {
 
 #[test]
 fn external_file_changes_are_not_overwritten_and_unsaved_text_remains_available() {
+    let _render_guard = crate::ui_test_support::rendering_guard();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("workspace");
     std::fs::create_dir(&root).unwrap();
@@ -341,6 +346,7 @@ fn painted_text<'a>(harness: &'a Harness<'_, crate::App>) -> Vec<&'a egui::epain
 
 #[test]
 fn clearing_an_open_note_updates_its_visible_buffer_without_changing_the_file() {
+    let _render_guard = crate::ui_test_support::rendering_guard();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("workspace");
     std::fs::create_dir(&root).unwrap();
@@ -413,6 +419,7 @@ fn clearing_an_open_note_updates_its_visible_buffer_without_changing_the_file() 
 
 #[test]
 fn hidden_note_autosaves_and_failed_close_keeps_buffer_for_retry() {
+    let _render_guard = crate::ui_test_support::rendering_guard();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("workspace");
     std::fs::create_dir(&root).unwrap();

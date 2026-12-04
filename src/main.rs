@@ -18,6 +18,8 @@ mod workspace;
 #[cfg(test)]
 mod editor_ui_tests;
 #[cfg(test)]
+mod ui_test_support;
+#[cfg(test)]
 mod workspace_ui_tests;
 
 use std::collections::HashSet;

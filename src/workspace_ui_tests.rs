@@ -37,10 +37,6 @@ fn fixture_at(size: egui::Vec2, pixels_per_point: f32) -> (TempDir, Harness<'sta
             app.watcher = None;
             app
         });
-    if std::env::var_os("FMM_UI_CAPTURE_DIR").is_some() {
-        // Render intermediate layout passes while collecting visual evidence.
-        harness.set_render_every_step(true);
-    }
     harness.run();
     (directory, harness)
 }
@@ -95,6 +91,7 @@ fn capture<State>(harness: &mut Harness<'_, State>, name: &str) {
 
 #[test]
 fn dragging_document_between_panes_preserves_unsaved_content() {
+    let _render_guard = crate::ui_test_support::rendering_guard();
     let (directory, mut harness) = fixture();
     replace(&mut harness, ORIGINAL, EDITED);
     assert_eq!(
@@ -142,6 +139,7 @@ fn dragging_document_between_panes_preserves_unsaved_content() {
 
 #[test]
 fn inactive_tab_restores_document_and_undo_after_reordering() {
+    let _render_guard = crate::ui_test_support::rendering_guard();
     let (directory, mut harness) = fixture();
     // Opening fixture files uses the same pending-open seam as the app toolbar.
     harness.state_mut().pending_file = Some(directory.path().join("workspace/beta.txt"));
@@ -191,6 +189,7 @@ fn inactive_tab_restores_document_and_undo_after_reordering() {
 
 #[test]
 fn resized_and_scaled_workspace_keeps_named_editor_controls_inside_pane() {
+    let _render_guard = crate::ui_test_support::rendering_guard();
     let (directory, mut harness) = fixture();
     for (width, height, ppp) in [
         (1400.0, 880.0, 1.0),
@@ -279,6 +278,7 @@ fn resized_and_scaled_workspace_keeps_named_editor_controls_inside_pane() {
 
 #[test]
 fn dragging_divider_resizes_visible_content_and_preserves_document_undo() {
+    let _render_guard = crate::ui_test_support::rendering_guard();
     let (directory, mut harness) = fixture();
     replace(&mut harness, ORIGINAL, EDITED);
     let content_before = harness.get_by_value(EDITED).rect();
@@ -345,6 +345,7 @@ fn map_content_clip(harness: &Harness<'_, App>) -> Rect {
 
 #[test]
 fn fresh_and_transitioned_two_x_toolbar_render_identically() {
+    let _render_guard = crate::ui_test_support::rendering_guard();
     // Compare the real toolbar pixels without treating agreement as native-renderer proof.
     let (_fresh_directory, mut fresh) = fixture_at(vec2(620.0, 400.0), 2.0);
     let (_transitioned_directory, mut transitioned) = fixture();
@@ -398,6 +399,7 @@ fn fresh_and_transitioned_two_x_toolbar_render_identically() {
 
 #[test]
 fn workspace_toolbar_glyphs_match_isolated_editor_at_same_coordinates() {
+    let _render_guard = crate::ui_test_support::rendering_guard();
     let (directory, mut workspace) = fixture_at(vec2(620.0, 400.0), 2.0);
     workspace.check_accessibility();
     let document = workspace.get_by_value(ORIGINAL).rect();
@@ -494,6 +496,7 @@ fn painted_filename(harness: &Harness<'_, App>, name: &str) -> Rect {
 
 #[test]
 fn preview_open_and_close_returns_to_readable_map_without_losing_document() {
+    let _render_guard = crate::ui_test_support::rendering_guard();
     let (directory, mut harness) = fixture();
     let filename = painted_filename(&harness, "alpha.txt");
     assert!(
