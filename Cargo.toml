@@ -1,6 +1,6 @@
 [package]
 name = "filemindmap"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "把文件夹投影成一张思维导图。纯 Rust，单二进制，无 Electron"
 license = "MIT"
