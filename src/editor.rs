@@ -97,13 +97,7 @@ impl Document {
     }
 
     fn save_file(&self) -> std::io::Result<()> {
-        let current = std::fs::read_to_string(&self.path)?;
-        if current != self.saved {
-            return Err(std::io::Error::other(
-                "文件已被外部修改；未覆盖磁盘内容。请先另行保留编辑内容并重新打开文件",
-            ));
-        }
-        std::fs::write(&self.path, &self.text)
+        crate::file_io::atomic_write_text(&self.path, &self.text, Some(self.saved.as_bytes()))
     }
 }
 
@@ -416,7 +410,7 @@ impl Editors {
             .id_salt(("document_scroll", id))
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                egui::TextEdit::multiline(&mut doc.text)
+                let mut output = egui::TextEdit::multiline(&mut doc.text)
                     .id(editor_id)
                     .code_editor()
                     .event_filter(egui::EventFilter {
@@ -430,15 +424,22 @@ impl Editors {
                         (available.y - 8.0).max(1.0),
                     ))
                     .layouter(&mut layouter)
-                    .show(ui)
+                    .show(ui);
+                if let Some(range) = search_selection {
+                    output.state.cursor.set_char_range(Some(range));
+                    output.state.clone().store(ui.ctx(), editor_id);
+                    output.response.request_focus();
+                    let start = output.galley.pos_from_cursor(range.primary);
+                    let end = output.galley.pos_from_cursor(range.secondary);
+                    ui.scroll_to_rect(
+                        start.union(end).translate(output.galley_pos.to_vec2()),
+                        Some(egui::Align::Center),
+                    );
+                }
+                output
             })
             .inner;
         *output.response = (*output.response).clone().accessible_name("文档内容");
-        if let Some(range) = search_selection {
-            output.state.cursor.set_char_range(Some(range));
-            output.state.store(ui.ctx(), editor_id);
-            output.response.request_focus();
-        }
         if doc.initial_focus {
             if !focus_search {
                 output.response.request_focus();
@@ -464,27 +465,16 @@ mod tests {
     use super::*;
 
     fn dirty_note() -> Document {
-        Document {
-            path: PathBuf::from("note"),
-            kind: DocumentKind::Note,
-            text: "new".into(),
-            saved: "old".into(),
-            loaded: true,
-            error: None,
-            changed_at: Some(Instant::now()),
-            save_requested: false,
-            closing: false,
-            discard: false,
-            blocked: false,
-            initial_focus: true,
-            wrap: true,
-            font_size: 14.0,
-            search_open: false,
-            replace_open: false,
-            query: String::new(),
-            replacement: String::new(),
-            search_from: 0,
-        }
+        let directory = tempfile::tempdir().unwrap();
+        let mut doc = Document::new(
+            Path::new("note"),
+            DocumentKind::Note,
+            &Notes::from_file(directory.path().join("notes.json")),
+        );
+        doc.saved = "old".into();
+        doc.text = "new".into();
+        doc.edited();
+        doc
     }
 
     #[test]

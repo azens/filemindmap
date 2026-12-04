@@ -14,6 +14,10 @@ const ORIGINAL: &str = "alpha document\nretained across docking\n";
 const EDITED: &str = "unsaved alpha document\nretained across docking\n";
 
 fn fixture() -> (TempDir, Harness<'static, App>) {
+    fixture_at(vec2(1400.0, 880.0), 1.0)
+}
+
+fn fixture_at(size: egui::Vec2, pixels_per_point: f32) -> (TempDir, Harness<'static, App>) {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("workspace");
     std::fs::create_dir(&root).unwrap();
@@ -21,7 +25,8 @@ fn fixture() -> (TempDir, Harness<'static, App>) {
     std::fs::write(root.join("alpha.txt"), ORIGINAL).unwrap();
     std::fs::write(root.join("beta.txt"), "beta document\n").unwrap();
     let mut harness = Harness::builder()
-        .with_size(vec2(1400.0, 880.0))
+        .with_size(size)
+        .with_pixels_per_point(pixels_per_point)
         .with_context_setup(crate::fonts::install)
         .build_eframe(move |_| {
             let mut app = App::new(root.clone());
@@ -32,8 +37,7 @@ fn fixture() -> (TempDir, Harness<'static, App>) {
             app
         });
     if std::env::var_os("FMM_UI_CAPTURE_DIR").is_some() {
-        // Exercise texture uploads frame-by-frame, as the native renderer does,
-        // including font-atlas changes when moving between DPI scales.
+        // Render intermediate layout passes while collecting visual evidence.
         harness.set_render_every_step(true);
     }
     harness.run();
@@ -67,14 +71,23 @@ fn save(harness: &mut Harness<'_, App>, file: &Path, expected: &str) {
     assert_eq!(std::fs::read_to_string(file).unwrap(), expected);
 }
 
-fn capture(harness: &mut Harness<'_, App>, name: &str) {
+fn capture<State>(harness: &mut Harness<'_, State>, name: &str) {
     if let Some(directory) = std::env::var_os("FMM_UI_CAPTURE_DIR") {
         let directory = std::path::PathBuf::from(directory);
         std::fs::create_dir_all(&directory).unwrap();
-        harness
-            .render()
-            .expect("render actual workspace")
-            .save(directory.join(format!("{name}.png")))
+        let raw = harness.render().expect("render actual workspace");
+        raw.save(directory.join(format!("{name}.png"))).unwrap();
+        // App::clear_color is translucent. Preserve the source RGBA and label this
+        // opaque theme-backed image as headless evidence, not a native screenshot.
+        let canvas = harness.ctx.global_style().visuals.window_fill();
+        let mut composited = image::RgbaImage::from_pixel(
+            raw.width(),
+            raw.height(),
+            image::Rgba([canvas.r(), canvas.g(), canvas.b(), 255]),
+        );
+        image::imageops::overlay(&mut composited, &raw, 0, 0);
+        composited
+            .save(directory.join(format!("{name}-composited-headless.png")))
             .unwrap();
     }
 }
@@ -184,8 +197,12 @@ fn resized_and_scaled_workspace_keeps_named_editor_controls_inside_pane() {
         (1400.0, 880.0, 2.0),
         (620.0, 400.0, 2.0),
     ] {
-        harness.set_pixels_per_point(ppp);
-        harness.run();
+        harness
+            .input_mut()
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(ppp);
         harness.set_size(vec2(width, height));
         harness.run();
         harness.check_accessibility();
@@ -257,6 +274,201 @@ fn resized_and_scaled_workspace_keeps_named_editor_controls_inside_pane() {
         &directory.path().join("workspace/alpha.txt"),
         EDITED,
     );
+}
+
+#[test]
+fn dragging_divider_resizes_visible_content_and_preserves_document_undo() {
+    let (directory, mut harness) = fixture();
+    replace(&mut harness, ORIGINAL, EDITED);
+    let content_before = harness.get_by_value(EDITED).rect();
+    let map_before = map_content_clip(&harness);
+    // Hit the real splitter between the two painted content regions, not a tab.
+    let start = egui::pos2(
+        (map_before.right() + content_before.left()) * 0.5,
+        content_before.center().y,
+    );
+    let destination = start - vec2(180.0, 0.0);
+    harness.hover_at(start);
+    harness.step();
+    harness.drag_at(start);
+    harness.step();
+    harness.hover_at(destination);
+    harness.step();
+    harness.drop_at(destination);
+    harness.run();
+
+    let content_after = harness.get_by_value(EDITED).rect();
+    let map_after = map_content_clip(&harness);
+    assert!(
+        content_after.width() > content_before.width() + 100.0,
+        "dragging the divider must widen the visible document: {content_before:?} -> {content_after:?}"
+    );
+    assert!(
+        map_after.width() < map_before.width() - 100.0,
+        "dragging the divider must shrink the visible map: {map_before:?} -> {map_after:?}"
+    );
+    assert!((content_after.right() - content_before.right()).abs() < 1.0);
+    assert!((map_after.left() - map_before.left()).abs() < 1.0);
+    harness.check_accessibility();
+    assert_eq!(
+        std::fs::read_to_string(directory.path().join("workspace/alpha.txt")).unwrap(),
+        ORIGINAL
+    );
+    harness.get_by_value(EDITED).click();
+    harness.run();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run();
+    harness.get_by_value(ORIGINAL);
+    harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    harness.run();
+    harness.get_by_value(EDITED);
+    save(
+        &mut harness,
+        &directory.path().join("workspace/alpha.txt"),
+        EDITED,
+    );
+    capture(&mut harness, "workspace-divider-dragged");
+}
+
+fn map_content_clip(harness: &Harness<'_, App>) -> Rect {
+    harness
+        .output()
+        .shapes
+        .iter()
+        .find_map(|clipped| {
+            matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text() == "workspace")
+                .then_some(clipped.clip_rect)
+        })
+        .expect("the actual painted map content remains visible")
+}
+
+#[test]
+fn fresh_and_transitioned_two_x_toolbar_render_identically() {
+    // Compare the real toolbar pixels without treating agreement as native-renderer proof.
+    let (_fresh_directory, mut fresh) = fixture_at(vec2(620.0, 400.0), 2.0);
+    let (_transitioned_directory, mut transitioned) = fixture();
+    transitioned.set_size(vec2(620.0, 400.0));
+    transitioned.run();
+    transitioned
+        .input_mut()
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .native_pixels_per_point = Some(2.0);
+    transitioned.run();
+    fresh.check_accessibility();
+    transitioned.check_accessibility();
+    capture(&mut fresh, "workspace-fresh-620x400-ppp2");
+    capture(&mut transitioned, "workspace-transitioned-620x400-ppp2");
+    let fresh_image = fresh.render().expect("render fresh 2x toolbar");
+    let transitioned_image = transitioned
+        .render()
+        .expect("render transitioned 2x toolbar");
+    for label in ["保存", "自动换行", "字号", "查找", "界面缩放"] {
+        let fresh_controls: Vec<_> = fresh.get_all_by_label(label).collect();
+        let transitioned_controls: Vec<_> = transitioned.get_all_by_label(label).collect();
+        assert_eq!(fresh_controls.len(), transitioned_controls.len());
+        for (control, transitioned_control) in fresh_controls.iter().zip(&transitioned_controls) {
+            let rect = control.rect();
+            assert_eq!(
+                rect,
+                transitioned_control.rect(),
+                "{label} layout changes after a DPI transition"
+            );
+            let min = (rect.min.to_vec2() * 2.0).floor();
+            let max = (rect.max.to_vec2() * 2.0).ceil();
+            let crop = |image: &image::RgbaImage| {
+                image::imageops::crop_imm(
+                    image,
+                    min.x as u32,
+                    min.y as u32,
+                    (max.x - min.x) as u32,
+                    (max.y - min.y) as u32,
+                )
+                .to_image()
+            };
+            assert!(
+                crop(&fresh_image) == crop(&transitioned_image),
+                "{label} glyph pixels differ between fresh and transitioned 2x rendering"
+            );
+        }
+    }
+}
+
+#[test]
+fn workspace_toolbar_glyphs_match_isolated_editor_at_same_coordinates() {
+    let (directory, mut workspace) = fixture_at(vec2(620.0, 400.0), 2.0);
+    workspace.check_accessibility();
+    let document = workspace.get_by_value(ORIGINAL).rect();
+    let save = workspace.get_by_label("保存").rect();
+    let pane = workspace
+        .output()
+        .shapes
+        .iter()
+        .map(|shape| shape.clip_rect)
+        .filter(|clip| clip.contains(document.center()) && clip.contains(save.center()))
+        .min_by(|a, b| a.area().total_cmp(&b.area()))
+        .expect("the document and toolbar share their actual pane clip");
+    let labels = ["已保存", "自动换行", "字号", "查找"];
+    let glyphs: Vec<_> = labels
+        .into_iter()
+        .map(|label| (label, painted_label_rect(&workspace, label)))
+        .collect();
+    capture(&mut workspace, "workspace-glyph-regression");
+    let workspace_image = workspace.render().expect("render the actual docked editor");
+    // Keep only one live context, ruling out cross-context font texture ownership.
+    drop(workspace);
+
+    let mut editors = crate::editor::Editors::new();
+    let notes = Notes::from_file(directory.path().join("isolated-notes.json"));
+    let path = directory.path().join("workspace/alpha.txt");
+    let mut isolated = Harness::builder()
+        .with_size(vec2(620.0, 400.0))
+        .with_pixels_per_point(2.0)
+        .with_context_setup(|ctx| {
+            crate::fonts::install(ctx);
+            // The docked editor has no panel fill behind its toolbar.
+            ctx.all_styles_mut(|style| style.visuals.panel_fill = egui::Color32::TRANSPARENT);
+        })
+        .build_ui(move |ui| {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(pane), |ui| {
+                ui.set_clip_rect(pane);
+                editors.ui(ui, 1, &path, crate::editor::DocumentKind::File, &notes);
+            });
+        });
+    isolated.run();
+    isolated.check_accessibility();
+    isolated.get_by_value(ORIGINAL);
+    capture(&mut isolated, "isolated-editor-glyph-reference");
+    let reference = isolated.render().expect("render the same isolated editor");
+    for (label, rect) in glyphs {
+        assert_eq!(rect, painted_label_rect(&isolated, label));
+        let min = (rect.min.to_vec2() * 2.0).floor();
+        let max = (rect.max.to_vec2() * 2.0).ceil();
+        for y in min.y as u32..max.y as u32 {
+            for x in min.x as u32..max.x as u32 {
+                assert_eq!(
+                    workspace_image.get_pixel(x, y),
+                    reference.get_pixel(x, y),
+                    "{label} glyph differs in the docked editor at physical pixel ({x}, {y})"
+                );
+            }
+        }
+    }
+}
+
+fn painted_label_rect<State>(harness: &Harness<'_, State>, label: &str) -> Rect {
+    harness
+        .output()
+        .shapes
+        .iter()
+        .find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.text() == label => {
+                Some(text.visual_bounding_rect())
+            }
+            _ => None,
+        })
+        .expect("the label must be actually painted")
 }
 
 fn painted_filename(harness: &Harness<'_, App>, name: &str) -> Rect {

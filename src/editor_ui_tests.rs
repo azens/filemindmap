@@ -223,6 +223,75 @@ fn unicode_search_selection_replace_and_save_from_replace_field() {
 }
 
 #[test]
+fn offscreen_utf8_search_scrolls_to_visible_selection_and_saves() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("workspace");
+    std::fs::create_dir(&root).unwrap();
+    let path = root.join("long.txt");
+    let prefix = "普通行 café 🦀\n".repeat(150);
+    let text = format!("{prefix}唯一命中猫尾\n{}", "后续行\n".repeat(30));
+    std::fs::write(&path, &text).unwrap();
+    let mut harness = file_app(&root, &path);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::F);
+    harness.run();
+    harness
+        .get_by_label("查找（区分大小写）")
+        .type_text("唯一命中猫");
+    harness.run();
+    harness.get_by_label("下一个").click();
+    harness.run();
+
+    let hit_index = prefix.chars().count();
+    let mut selection_painted = false;
+    for shape in &harness.output().shapes {
+        if let egui::Shape::Text(painted) = &shape.shape
+            && painted.galley.job.text == text
+        {
+            let start = painted
+                .galley
+                .pos_from_cursor(egui::text::CCursor::new(hit_index));
+            let end = painted
+                .galley
+                .pos_from_cursor(egui::text::CCursor::new(hit_index + 5));
+            let rect = start.union(end).translate(painted.pos.to_vec2());
+            assert!(
+                shape.clip_rect.contains_rect(rect),
+                "search hit must be visibly inside the editor viewport"
+            );
+            // egui paints selection as a solid quad in the text row's mesh.
+            selection_painted = painted.galley.rows.iter().any(|row| {
+                row.visuals
+                    .mesh
+                    .vertices
+                    .iter()
+                    .filter(|vertex| {
+                        vertex.uv == egui::epaint::WHITE_UV
+                            && vertex.color.a() > 0
+                            && rect
+                                .expand(0.5)
+                                .contains(vertex.pos + row.pos.to_vec2() + painted.pos.to_vec2())
+                    })
+                    .count()
+                    == 4
+            });
+        }
+    }
+    assert!(
+        selection_painted,
+        "the visible search hit must have a painted selection"
+    );
+    capture(&mut harness, "editor-offscreen-search");
+    harness.event(egui::Event::Text("替换完成🦀".to_owned()));
+    harness.run();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        text.replacen("唯一命中猫", "替换完成🦀", 1)
+    );
+}
+
+#[test]
 fn external_file_changes_are_not_overwritten_and_unsaved_text_remains_available() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("workspace");
@@ -340,4 +409,79 @@ fn clearing_an_open_note_updates_its_visible_buffer_without_changing_the_file() 
         Some("unsaved file edit\n")
     );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "real file\n");
+}
+
+#[test]
+fn hidden_note_autosaves_and_failed_close_keeps_buffer_for_retry() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("workspace");
+    std::fs::create_dir(&root).unwrap();
+    let path = root.join("target.txt");
+    std::fs::write(&path, "source stays untouched\n").unwrap();
+    let store = directory.path().join("notes.json");
+    let mut notes = crate::notes::Notes::from_file(store.clone());
+    notes.set(&path, "previous note".to_owned()).unwrap();
+    let mut harness = file_app(&root, &path);
+    replace_buffer(&mut harness, "unsaved file buffer\n");
+    harness.get_by_label("备注").click();
+    harness.run();
+    replace_buffer(&mut harness, "hidden note 中文🦀");
+    harness.get_by_label("target.txt").click();
+    harness.run();
+    assert_eq!(
+        harness.get_by_label("文档内容").value().as_deref(),
+        Some("unsaved file buffer\n")
+    );
+    // Exercise the actual realtime debounce while the note is not rendered.
+    // A bounded frame loop observes persistence; it does not sleep past a guess.
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while crate::notes::Notes::from_file(store.clone()).get(&path) != Some("hidden note 中文🦀")
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "hidden note must autosave within its debounce"
+        );
+        harness.step();
+    }
+    harness.get_by_label("备注 · target.txt").click();
+    harness.run();
+    assert_eq!(
+        harness.get_by_label("文档内容").value().as_deref(),
+        Some("hidden note 中文🦀")
+    );
+    replace_buffer(&mut harness, "retry close café🦀");
+    let original_permissions = std::fs::metadata(&store).unwrap().permissions();
+    let mut readonly = original_permissions.clone();
+    readonly.set_readonly(true);
+    std::fs::set_permissions(&store, readonly).unwrap();
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert_eq!(
+        harness.get_by_label("文档内容").value().as_deref(),
+        Some("retry close café🦀")
+    );
+    assert!(harness.query_all_by_label_contains("失败").next().is_some());
+    assert_eq!(
+        crate::notes::Notes::from_file(store.clone()).get(&path),
+        Some("hidden note 中文🦀")
+    );
+    capture(&mut harness, "editor-note-failed-close");
+    std::fs::set_permissions(&store, original_permissions).unwrap();
+    harness.get_by_label("文档内容").focus();
+    harness.run();
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert_eq!(
+        crate::notes::Notes::from_file(store).get(&path),
+        Some("retry close café🦀")
+    );
+    assert!(harness.query_by_label("备注 · target.txt").is_none());
+    assert_eq!(
+        harness.get_by_label("文档内容").value().as_deref(),
+        Some("unsaved file buffer\n")
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "source stays untouched\n"
+    );
 }

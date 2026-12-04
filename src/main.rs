@@ -6,6 +6,7 @@
 //! 磁盘有变化时由文件监听自动重扫对应目录。
 
 mod editor;
+mod file_io;
 mod fonts;
 mod layout;
 mod notes;

@@ -59,7 +59,7 @@ impl Notes {
             std::fs::create_dir_all(dir)?;
         }
         let s = serde_json::to_string_pretty(&self.map)?;
-        std::fs::write(&self.file, s)
+        crate::file_io::atomic_write_text(&self.file, &s, None)
     }
 }
 
