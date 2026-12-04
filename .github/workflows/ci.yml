@@ -19,7 +19,7 @@ jobs:
   # 否则别人 clone 下来能编译，但跑的是旧的编辑器。
   editor-bundle:
     name: Editor bundle in sync
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -42,7 +42,7 @@ jobs:
 
   check:
     name: Format · Clippy · Test
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
