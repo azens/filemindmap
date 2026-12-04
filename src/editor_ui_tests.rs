@@ -1,0 +1,343 @@
+use std::path::Path;
+use std::time::Duration;
+
+use eframe::egui::{self, Key, Modifiers};
+use egui_kittest::{Harness, kittest::Queryable};
+
+fn file_app(root: &Path, path: &Path) -> Harness<'static, crate::App> {
+    let root = root.to_owned();
+    let path = path.to_owned();
+    let mut harness = Harness::new_eframe(move |cc| {
+        crate::fonts::install(&cc.egui_ctx);
+        let mut app = crate::App::new(root.clone());
+        app.notes = crate::notes::Notes::from_file(root.parent().unwrap().join("notes.json"));
+        app.watch_on = false;
+        app.watcher = None;
+        app.selected = Some(path.clone());
+        app.pending_file = Some(path);
+        app
+    });
+    harness.set_size(egui::vec2(1000.0, 720.0));
+    harness.run();
+    harness
+}
+
+fn replace_buffer(harness: &mut Harness<'_, crate::App>, text: &str) {
+    harness.get_by_label("文档内容").click();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.run();
+    harness.event(egui::Event::Text(text.to_owned()));
+    harness.run();
+    assert_eq!(
+        harness.get_by_label("文档内容").value().as_deref(),
+        Some(text)
+    );
+}
+
+fn capture(harness: &mut Harness<'_, crate::App>, name: &str) {
+    if let Some(directory) = std::env::var_os("FMM_UI_CAPTURE_DIR") {
+        let directory = std::path::PathBuf::from(directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join(format!("{name}.png"));
+        harness.render().unwrap().save(&path).unwrap();
+        eprintln!("editor UI capture: {}", path.display());
+    }
+}
+
+#[test]
+fn file_formats_save_exact_utf8_only_on_command_s() {
+    for (extension, edited) in [
+        ("md", "# 标题 🦀\n\n**café** 与 `code`\n"),
+        ("txt", "plain 中文\nnaïve 👩‍💻\n"),
+        ("rs", "fn main() {\n    println!(\"你好 🦀\");\n}\n"),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("workspace");
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join(format!("sample.{extension}"));
+        std::fs::write(&path, "original\n").unwrap();
+        let mut harness = file_app(&root, &path);
+        replace_buffer(&mut harness, edited);
+        if extension == "rs" {
+            let code = painted_text(&harness)
+                .into_iter()
+                .find(|shape| shape.galley.job.text == edited)
+                .expect("Rust buffer must be painted, not only present in accessibility state");
+            let colors: std::collections::HashSet<_> = code
+                .galley
+                .job
+                .sections
+                .iter()
+                .map(|section| section.format.color)
+                .collect();
+            assert!(
+                colors.len() > 1,
+                "Rust tokens must render in distinct syntax colors"
+            );
+            assert!(code.override_text_color.is_none());
+        }
+        harness.get_by_label("未保存");
+        // File buffers must remain unsaved even after the note autosave deadline.
+        std::thread::sleep(Duration::from_millis(550));
+        harness.run();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "original\n");
+        capture(&mut harness, &format!("editor-{extension}"));
+        harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+        harness.run();
+        assert_eq!(std::fs::read(&path).unwrap(), edited.as_bytes());
+        harness.get_by_label("已保存");
+    }
+}
+
+#[test]
+fn dirty_file_close_cancel_discard_and_save_preserve_the_chosen_content() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("workspace");
+    std::fs::create_dir(&root).unwrap();
+    let path = root.join("close.md");
+    std::fs::write(&path, "original\n").unwrap();
+    let mut harness = file_app(&root, &path);
+    replace_buffer(&mut harness, "尚未保存 🦀\n");
+
+    harness.key_press(Key::Escape);
+    harness.run();
+    harness.get_by_label("文件有未保存的更改");
+    harness.get_by_label("取消").click();
+    harness.run();
+    assert!(harness.query_by_label("文件有未保存的更改").is_none());
+    assert_eq!(
+        harness.get_by_label("文档内容").value().as_deref(),
+        Some("尚未保存 🦀\n")
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "original\n");
+
+    harness.get_by_label("文档内容").focus();
+    harness.run();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::F);
+    harness.run();
+    harness.key_press(Key::Escape);
+    harness.run();
+    harness.get_by_label("放弃更改").click();
+    harness.run();
+    assert!(harness.query_by_label("文档内容").is_none());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "original\n");
+
+    harness.get_by_label("编辑文件").click();
+    harness.run();
+    assert_eq!(
+        harness.get_by_label("文档内容").value().as_deref(),
+        Some("original\n")
+    );
+    replace_buffer(&mut harness, "最终保存 café\n");
+    harness.key_press(Key::Escape);
+    harness.run();
+    capture(&mut harness, "editor-dirty-close");
+    harness.get_by_label("保存并关闭").click();
+    harness.run();
+    assert!(harness.query_by_label("文档内容").is_none());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "最终保存 café\n");
+}
+
+#[test]
+fn unicode_search_selection_replace_and_save_from_replace_field() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("workspace");
+    std::fs::create_dir(&root).unwrap();
+    let path = root.join("unicode.txt");
+    std::fs::write(&path, "前🙂猫 café 猫尾\n").unwrap();
+    let mut harness = file_app(&root, &path);
+    harness.set_size(egui::vec2(700.0, 720.0));
+    harness.run();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::F);
+    harness.run();
+    harness.get_by_label("查找（区分大小写）").type_text("猫");
+    harness.run();
+    harness.get_by_label("下一个").click();
+    harness.run();
+    harness.event(egui::Event::Text("犬".to_owned()));
+    harness.run();
+    assert_eq!(
+        harness.get_by_label("文档内容").value().as_deref(),
+        Some("前🙂犬 café 猫尾\n")
+    );
+    harness.get_by_label("下一个").click();
+    harness.run();
+    harness.event(egui::Event::Text("猫咪".to_owned()));
+    harness.run();
+    assert_eq!(
+        harness.get_by_label("文档内容").value().as_deref(),
+        Some("前🙂犬 café 猫咪尾\n")
+    );
+    harness.get_by_label("替换").click();
+    harness.run();
+    harness.get_by_label("替换为").click();
+    harness.run();
+    harness.get_by_label("替换为").type_text("鳥🦜");
+    harness.run();
+    harness.get_by_label("全部替换").click();
+    harness.run();
+    assert_eq!(
+        harness.get_by_label("文档内容").value().as_deref(),
+        Some("前🙂犬 café 鳥🦜咪尾\n")
+    );
+    let editor = harness.get_by_label("文档内容").rect();
+    for label in [
+        "保存",
+        "自动换行",
+        "查找",
+        "查找（区分大小写）",
+        "下一个",
+        "替换",
+        "替换为",
+        "全部替换",
+    ] {
+        let control = harness.get_by_label(label).rect();
+        assert!(
+            control.min.x >= editor.min.x - 8.0,
+            "{label} leaves its pane"
+        );
+        assert!(
+            control.max.x <= editor.max.x + 8.0,
+            "{label} leaves its pane"
+        );
+        assert!(
+            control.max.y <= editor.min.y,
+            "{label} overlaps document text"
+        );
+    }
+    let font_label = painted_text(&harness)
+        .into_iter()
+        .find(|shape| shape.galley.job.text == "字号")
+        .expect("font size label must remain visible in narrow panes")
+        .visual_bounding_rect();
+    assert!(font_label.max.x <= 700.0, "font size toolbar is clipped");
+    capture(&mut harness, "editor-unicode-replace");
+    harness.get_by_label("替换为").focus();
+    harness.run();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "前🙂犬 café 鳥🦜咪尾\n"
+    );
+}
+
+#[test]
+fn external_file_changes_are_not_overwritten_and_unsaved_text_remains_available() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("workspace");
+    std::fs::create_dir(&root).unwrap();
+    let path = root.join("conflict.rs");
+    std::fs::write(&path, "fn original() {}\n").unwrap();
+    let mut harness = file_app(&root, &path);
+    replace_buffer(&mut harness, "fn unsaved() { /* 保留 */ }\n");
+    std::fs::write(&path, "fn external() {}\n").unwrap();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "fn external() {}\n"
+    );
+    assert_eq!(
+        harness.get_by_label("文档内容").value().as_deref(),
+        Some("fn unsaved() { /* 保留 */ }\n")
+    );
+    assert!(
+        harness
+            .query_all_by_label_contains("文件已被外部修改")
+            .next()
+            .is_some()
+    );
+    harness.get_by_label("未保存");
+}
+
+fn painted_text<'a>(harness: &'a Harness<'_, crate::App>) -> Vec<&'a egui::epaint::TextShape> {
+    fn collect<'a>(shape: &'a egui::Shape, result: &mut Vec<&'a egui::epaint::TextShape>) {
+        match shape {
+            egui::Shape::Text(text) => result.push(text),
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect(shape, result);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut result = Vec::new();
+    for shape in &harness.output().shapes {
+        collect(&shape.shape, &mut result);
+    }
+    result
+}
+
+#[test]
+fn clearing_an_open_note_updates_its_visible_buffer_without_changing_the_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("workspace");
+    std::fs::create_dir(&root).unwrap();
+    let path = root.join("target.txt");
+    std::fs::write(&path, "real file\n").unwrap();
+    let notes_file = directory.path().join("notes.json");
+    let mut notes = crate::notes::Notes::from_file(notes_file.clone());
+    notes.set(&path, "old note 中文\n".to_owned()).unwrap();
+    let mut harness = file_app(&root, &path);
+    replace_buffer(&mut harness, "unsaved file edit\n");
+    harness.get_by_label("备注").click();
+    harness.run();
+    assert_eq!(
+        harness.get_by_label("文档内容").value().as_deref(),
+        Some("old note 中文\n")
+    );
+    harness.get_by_label("思维导图").click();
+    harness.set_size(egui::vec2(2200.0, 900.0));
+    harness.run();
+    harness.get_all_by_label("适配").next().unwrap().click();
+    harness.run();
+    // The map draws nodes itself; use the actual painted filename to right-click it.
+    let node = painted_text(&harness)
+        .into_iter()
+        .filter(|shape| shape.galley.job.text == "target.txt")
+        .max_by(|left, right| left.pos.y.total_cmp(&right.pos.y))
+        .expect("target file must be visible in the map")
+        .visual_bounding_rect()
+        .center();
+    harness.event(egui::Event::PointerMoved(node));
+    harness.event(egui::Event::PointerButton {
+        pos: node,
+        button: egui::PointerButton::Secondary,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    });
+    harness.event(egui::Event::PointerButton {
+        pos: node,
+        button: egui::PointerButton::Secondary,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    });
+    harness.run();
+    capture(&mut harness, "editor-clear-menu");
+    harness.get_by_label("清除备注").click();
+    harness.run();
+    harness.get_by_label("备注 · target.txt").click();
+    harness.run();
+    assert_eq!(
+        harness.get_by_label("文档内容").value().as_deref(),
+        Some("")
+    );
+    let persisted: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&notes_file).unwrap()).unwrap();
+    assert!(persisted.get(path.to_str().unwrap()).is_none());
+    replace_buffer(&mut harness, "new note\n");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run();
+    let persisted: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&notes_file).unwrap()).unwrap();
+    assert_eq!(persisted[path.to_str().unwrap()], "new note\n");
+    harness.get_by_label("target.txt").click();
+    harness.run();
+    assert_eq!(
+        harness.get_by_label("文档内容").value().as_deref(),
+        Some("unsaved file edit\n")
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "real file\n");
+}

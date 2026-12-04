@@ -5,17 +5,24 @@
 //! 逐层展开：默认只展开根这一层，点一下展开一层，展开结果缓存；
 //! 磁盘有变化时由文件监听自动重扫对应目录。
 
+mod editor;
+mod fonts;
 mod layout;
 mod notes;
 mod preview;
 mod tree;
 mod watcher;
+mod workspace;
+
+#[cfg(test)]
+mod editor_ui_tests;
+#[cfg(test)]
+mod workspace_ui_tests;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use eframe::egui;
@@ -77,7 +84,7 @@ fn main() -> eframe::Result {
         "FileMindMap",
         options,
         Box::new(move |cc| {
-            install_fonts(&cc.egui_ctx);
+            fonts::install(&cc.egui_ctx);
             let mut app = App::new(root);
             app.apply_theme(&cc.egui_ctx);
             // 调试：FMM_PREVIEW=/path/to/file 启动即打开预览
@@ -93,6 +100,9 @@ fn main() -> eframe::Result {
             if let Ok(p) = std::env::var("FMM_OPEN_NOTE") {
                 app.pending_note = Some(PathBuf::from(p));
             }
+            if let Ok(path) = std::env::var("FMM_OPEN_FILE") {
+                app.pending_file = Some(PathBuf::from(expand_tilde(&path)));
+            }
             if let Ok(v) = std::env::var("FMM_ZOOM")
                 && let Ok(z) = v.parse::<f32>()
             {
@@ -102,6 +112,7 @@ fn main() -> eframe::Result {
             if let Ok(p) = std::env::var("FMM_PREVIEW") {
                 app.selected = Some(PathBuf::from(&p));
                 app.open_preview(PathBuf::from(p), &cc.egui_ctx);
+                app.pending_main_pane = Some(workspace::MainPane::Preview);
             }
             Ok(Box::new(app))
         }),
@@ -115,220 +126,6 @@ fn expand_tilde(s: &str) -> String {
         return format!("{}/{rest}", home.to_string_lossy());
     }
     s.to_owned()
-}
-
-/// 各平台系统字体的候选路径。顺序即回退顺序。
-struct FontSet {
-    latin: Vec<PathBuf>,
-    cjk: Vec<PathBuf>,
-    mono: Vec<PathBuf>,
-}
-
-fn system_fonts() -> FontSet {
-    #[cfg(target_os = "macos")]
-    {
-        // 苹方藏在 AssetsV2 里（com_apple_MobileAsset_Font7/<hash>.asset/AssetData/），
-        // 路径带哈希，系统更新会变，所以扫一遍找。
-        let mut cjk: Vec<PathBuf> = Vec::new();
-        if let Ok(dir) = std::fs::read_dir("/System/Library/AssetsV2") {
-            for entry in dir.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if !name.starts_with("com_apple_MobileAsset_Font") {
-                    continue;
-                }
-                cjk.push(entry.path().join("AssetData/PingFang.ttc"));
-                if let Ok(subs) = std::fs::read_dir(entry.path()) {
-                    for sub in subs.flatten() {
-                        cjk.push(sub.path().join("AssetData/PingFang.ttc"));
-                    }
-                }
-            }
-        }
-        cjk.push(PathBuf::from("/System/Library/Fonts/Hiragino Sans GB.ttc"));
-        cjk.push(PathBuf::from("/System/Library/Fonts/STHeiti Light.ttc"));
-        cjk.push(PathBuf::from(
-            "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-        ));
-
-        FontSet {
-            latin: vec![PathBuf::from("/System/Library/Fonts/SFNS.ttf")],
-            cjk,
-            mono: vec![PathBuf::from("/System/Library/Fonts/SFNSMono.ttf")],
-        }
-    }
-    #[cfg(target_os = "windows")]
-    {
-        FontSet {
-            latin: vec![PathBuf::from(r"C:\Windows\Fonts\segoeui.ttf")],
-            cjk: vec![
-                PathBuf::from(r"C:\Windows\Fonts\msyh.ttc"),
-                PathBuf::from(r"C:\Windows\Fonts\msyh.ttf"),
-                PathBuf::from(r"C:\Windows\Fonts\simhei.ttf"),
-                PathBuf::from(r"C:\Windows\Fonts\simsun.ttc"),
-            ],
-            mono: vec![
-                PathBuf::from(r"C:\Windows\Fonts\consola.ttf"),
-                PathBuf::from(r"C:\Windows\Fonts\cour.ttf"),
-            ],
-        }
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        FontSet {
-            latin: vec![
-                PathBuf::from("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"),
-                PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
-            ],
-            cjk: vec![
-                PathBuf::from("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
-                PathBuf::from("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"),
-                PathBuf::from("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc"),
-                PathBuf::from("/usr/share/fonts/truetype/arphic/uming.ttc"),
-            ],
-            mono: vec![
-                PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"),
-                PathBuf::from("/usr/share/fonts/opentype/noto/NotoSansMono-Regular.ttf"),
-            ],
-        }
-    }
-}
-
-fn first_readable(paths: &[PathBuf]) -> Option<Vec<u8>> {
-    paths.iter().find_map(|p| std::fs::read(p).ok())
-}
-
-fn install_fonts(ctx: &egui::Context) {
-    let mut fonts = egui::FontDefinitions::default();
-    let defaults = fonts.families.clone();
-    let set = system_fonts();
-
-    let mut latin: Vec<String> = Vec::new();
-    if let Some(bytes) = first_readable(&set.latin) {
-        fonts.font_data.insert(
-            "ui-latin".to_owned(),
-            Arc::new(egui::FontData::from_owned(bytes)),
-        );
-        latin.push("ui-latin".to_owned());
-    }
-
-    let mut cjk: Vec<String> = Vec::new();
-    if let Some(bytes) = first_readable(&set.cjk) {
-        eprintln!("[font] cjk <- {} KB", bytes.len() / 1024);
-        let blob: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(bytes);
-        fonts.font_data.insert(
-            "ui-cjk".to_owned(),
-            Arc::new(egui::FontData::from_blob(blob, 0)),
-        );
-        cjk.push("ui-cjk".to_owned());
-    }
-
-    let mut mono: Vec<String> = Vec::new();
-    if let Some(bytes) = first_readable(&set.mono) {
-        fonts.font_data.insert(
-            "ui-mono".to_owned(),
-            Arc::new(egui::FontData::from_owned(bytes)),
-        );
-        mono.push("ui-mono".to_owned());
-    }
-
-    let merge = |head: Vec<String>, tail: Option<&Vec<String>>| {
-        let mut v = head;
-        if let Some(t) = tail {
-            v.extend(t.iter().cloned());
-        }
-        v
-    };
-
-    fonts.families.insert(
-        egui::FontFamily::Proportional,
-        merge(
-            [latin, cjk.clone()].concat(),
-            defaults.get(&egui::FontFamily::Proportional),
-        ),
-    );
-    fonts.families.insert(
-        egui::FontFamily::Monospace,
-        merge(
-            [mono, cjk].concat(),
-            defaults.get(&egui::FontFamily::Monospace),
-        ),
-    );
-
-    ctx.set_fonts(fonts);
-
-    // SF Pro / Segoe UI 的字面比 egui 自带字体小，整体字号上调一档
-    ctx.all_styles_mut(|style| {
-        style.text_styles = [
-            (
-                egui::TextStyle::Small,
-                egui::FontId::new(11.5, egui::FontFamily::Proportional),
-            ),
-            (
-                egui::TextStyle::Body,
-                egui::FontId::new(13.0, egui::FontFamily::Proportional),
-            ),
-            (
-                egui::TextStyle::Button,
-                egui::FontId::new(13.0, egui::FontFamily::Proportional),
-            ),
-            (
-                egui::TextStyle::Heading,
-                egui::FontId::new(16.5, egui::FontFamily::Proportional),
-            ),
-            (
-                egui::TextStyle::Monospace,
-                egui::FontId::new(12.5, egui::FontFamily::Monospace),
-            ),
-        ]
-        .into();
-    });
-}
-
-fn wv_rect(x: f32, y: f32, w: f32, h: f32) -> wry::Rect {
-    wry::Rect {
-        position: wry::dpi::LogicalPosition::new(x as f64, y as f64).into(),
-        size: wry::dpi::LogicalSize::new(w as f64, h as f64).into(),
-    }
-}
-
-/// wry 挂到原生视图的坐标系与 egui 内容区不完全对齐（实测有数十点偏移，
-/// 且随窗口初始化时机变化）。与其硬猜，不如让 WebView 向内收缩一圈留白
-/// 吸收误差，遮罩交给 egui 自己画。
-const WV_INSET: (f32, f32) = (44.0, 96.0);
-
-fn wv_bounds(w: f32, h: f32) -> wry::Rect {
-    let (ix, iy) = WV_INSET;
-    wv_rect(ix, iy, (w - ix * 2.0).max(320.0), (h - iy * 2.0).max(240.0))
-}
-
-fn fit_webview(wv: &wry::WebView, w: f32, h: f32) {
-    let _ = wv.set_bounds(wv_bounds(w, h));
-}
-
-const EDITOR_HTML: &str = include_str!("../web/editor.html");
-const EDITOR_JS: &str = include_str!("../web/dist/editor.js");
-
-fn create_editor(
-    frame: &eframe::Frame,
-    tx: Sender<String>,
-    ctx: egui::Context,
-) -> Option<wry::WebView> {
-    let html = EDITOR_HTML.replace("__BUNDLE__", EDITOR_JS);
-    let wv = wry::WebViewBuilder::new()
-        .with_transparent(true)
-        .with_html(html)
-        .with_ipc_handler(move |req: wry::http::Request<String>| {
-            let _ = tx.send(req.body().clone());
-            ctx.request_repaint();
-        })
-        .build_as_child(frame)
-        .ok()?;
-    let _ = wv.set_visible(false);
-    Some(wv)
-}
-
-fn jstr(s: &str) -> String {
-    serde_json::to_string(s).unwrap_or_else(|_| String::from("\"\""))
 }
 
 /// 交给 macOS 原生 Quick Look 面板（其它平台退回默认程序）
@@ -608,19 +405,22 @@ struct App {
     frames: u32,
     hover: Option<usize>,
     last_canvas: Option<Rect>,
+    map_size: Option<Vec2>,
+    toolbar_height: f32,
     preview: PreviewState,
 
     theme: ThemeSel,
     watcher: Option<DirWatcher>,
     watch_on: bool,
-    webview: Option<wry::WebView>,
-    ipc_rx: Option<Receiver<String>>,
+    editors: editor::Editors,
+    workspace: Option<workspace::Workspace>,
+    pending_main_pane: Option<workspace::MainPane>,
+    closing_window: bool,
     notes: Notes,
-    editing: Option<PathBuf>,
-    menu_node: Option<usize>,
     menu: Option<CtxMenu>,
-    last_wv_size: Option<[f32; 2]>,
+    // Note opens are applied before the docking tree is borrowed for rendering.
     pending_note: Option<PathBuf>,
+    pending_file: Option<PathBuf>,
 }
 
 impl App {
@@ -642,18 +442,20 @@ impl App {
             frames: 0,
             hover: None,
             last_canvas: None,
+            map_size: None,
+            toolbar_height: 0.0,
             preview: PreviewState::default(),
             theme: ThemeSel::System,
             watcher: None,
             watch_on: true,
-            webview: None,
-            ipc_rx: None,
+            editors: editor::Editors::new(),
+            workspace: Some(workspace::Workspace::default()),
+            pending_main_pane: None,
+            closing_window: false,
             notes: Notes::load(),
-            editing: None,
-            menu_node: None,
             menu: None,
-            last_wv_size: None,
             pending_note: None,
+            pending_file: None,
         };
         app.reload();
         app.restart_watcher();
@@ -779,6 +581,7 @@ impl App {
 
     fn close_preview(&mut self) {
         self.preview = PreviewState::default();
+        self.pending_main_pane = Some(workspace::MainPane::Map);
     }
 
     fn poll_preview(&mut self, ctx: &egui::Context) {
@@ -861,84 +664,6 @@ impl App {
         Some((self.w2s(canvas, n.rect.center()), n.rect.center()))
     }
 
-    fn poll_ipc(&mut self) {
-        let Some(rx) = &self.ipc_rx else { return };
-        let mut msgs = Vec::new();
-        while let Ok(m) = rx.try_recv() {
-            msgs.push(m);
-        }
-        for msg in msgs {
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(&msg) else {
-                continue;
-            };
-            match v["type"].as_str() {
-                Some("save") => {
-                    let p = v["path"].as_str().unwrap_or_default();
-                    let t = v["text"].as_str().unwrap_or_default();
-                    if !p.is_empty() {
-                        self.notes.set(Path::new(p), t.to_owned());
-                    }
-                }
-                Some("close") => {
-                    if let Some(wv) = &self.webview {
-                        let _ = wv.set_visible(false);
-                    }
-                    self.editing = None;
-                }
-                _ => {}
-            }
-        }
-    }
-
-    fn open_note(&mut self, path: PathBuf, ctx: &egui::Context, frame: &eframe::Frame) {
-        let dark = ctx.theme() == egui::Theme::Dark;
-        if self.webview.is_none() {
-            let (tx, rx) = std::sync::mpsc::channel();
-            self.webview = create_editor(frame, tx, ctx.clone());
-            self.ipc_rx = Some(rx);
-        }
-        let Some(wv) = &self.webview else {
-            self.error = Some(String::from("WebView 创建失败，查看 stderr"));
-            return;
-        };
-
-        let size = ctx.content_rect().size();
-        fit_webview(wv, size.x, size.y);
-        self.last_wv_size = Some([size.x, size.y]);
-        let _ = wv.set_visible(true);
-
-        let text = self.notes.get(&path).unwrap_or("").to_owned();
-        let title = path
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let mut js = format!(
-            "window.fmmTheme({dark});window.fmmOpen({},{},{},{dark});",
-            jstr(&path.to_string_lossy()),
-            jstr(&title),
-            jstr(&text),
-        );
-        if std::env::var("FMM_SELFTEST").is_ok() {
-            js.push_str("setTimeout(()=>window.fmmSelftest&&window.fmmSelftest(),900);");
-        }
-        let _ = wv.evaluate_script(&js);
-        let _ = wv.focus();
-        self.editing = Some(path);
-    }
-
-    /// 窗口尺寸变了就把 WebView 重新贴合内容区
-    fn sync_webview(&mut self, ctx: &egui::Context) {
-        if self.editing.is_none() {
-            return;
-        }
-        let Some(wv) = &self.webview else { return };
-        let size = ctx.content_rect().size();
-        if self.last_wv_size != Some([size.x, size.y]) {
-            fit_webview(wv, size.x, size.y);
-            self.last_wv_size = Some([size.x, size.y]);
-        }
-    }
-
     fn collapse_all(&mut self) {
         let dirs: Vec<PathBuf> = self
             .graph
@@ -955,7 +680,7 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         // eframe 会在系统主题变化时把偏好打回 System，这里每帧重申一次
         ctx.set_theme(self.theme.pref());
@@ -964,12 +689,41 @@ impl eframe::App for App {
         if self.frames <= 3 {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
-        if let Some(p) = self.pending_note.take() {
-            self.open_note(p, &ctx, frame);
+        for id in self.editors.poll(&mut self.notes, &ctx) {
+            self.workspace
+                .as_mut()
+                .expect("workspace outside render")
+                .close_editor(id);
         }
-        self.poll_ipc();
+        if let Some(error) = self.editors.take_error() {
+            self.error = Some(error);
+            self.closing_window = false;
+        }
+        if self.editors.take_close_cancelled() {
+            self.closing_window = false;
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && !self.editors.is_empty() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.closing_window = true;
+            self.editors.request_close_all();
+        }
+        if self.closing_window && self.editors.is_empty() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         self.poll_preview(&ctx);
         self.handle_keys(&ctx);
+        if let Some(path) = self.pending_note.take() {
+            self.workspace
+                .as_mut()
+                .expect("workspace outside render")
+                .open(path, editor::DocumentKind::Note);
+        }
+        if let Some(path) = self.pending_file.take() {
+            self.workspace
+                .as_mut()
+                .expect("workspace outside render")
+                .open(path, editor::DocumentKind::File);
+        }
 
         // 文件监听
         if let Some(w) = &mut self.watcher {
@@ -991,11 +745,11 @@ impl eframe::App for App {
             10.0
         };
 
-        egui::Panel::top("bar").show(ui, |ui| {
+        let toolbar = egui::Panel::top("bar").resizable(false).show(ui, |ui| {
             // 不在这里铺全宽的拖动感应用：egui 的 ui.interact 会抢掉按钮的命中，
             // 表现为整条工具栏点不动。拖窗交给系统标题栏条带。
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.style_mut().spacing.item_spacing.x = 6.0;
 
                 // 纯占位：让开系统红黄绿，不接收任何指针事件
@@ -1003,7 +757,7 @@ impl eframe::App for App {
 
                 let edit = ui.add(
                     egui::TextEdit::singleline(&mut self.path_input)
-                        .desired_width(300.0)
+                        .desired_width((ui.available_width() * 0.35).clamp(120.0, 300.0))
                         .hint_text("~/some/folder"),
                 );
                 let submitted = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -1024,9 +778,28 @@ impl eframe::App for App {
                 if ui.small_button("适配").clicked() {
                     self.request_fit = true;
                 }
-                ui.separator();
                 if ui
-                    .selectable_label(self.watch_on, "◉ 自动更新")
+                    .small_button("备注")
+                    .on_hover_text("打开选中节点的备注（Ctrl/Cmd+E）")
+                    .clicked()
+                    && let Some(path) = self.selected.clone()
+                {
+                    self.pending_note = Some(path);
+                    ctx.request_repaint();
+                }
+                if ui
+                    .small_button("编辑文件")
+                    .on_hover_text("编辑选中文件（Ctrl/Cmd+O）")
+                    .clicked()
+                    && let Some(path) = self.selected.as_ref().filter(|path| path.is_file())
+                {
+                    self.pending_file = Some(path.clone());
+                    ctx.request_repaint();
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .selectable_label(self.watch_on, "自动更新")
                     .on_hover_text("文件变动时自动重扫已展开的目录")
                     .clicked()
                 {
@@ -1034,201 +807,260 @@ impl eframe::App for App {
                     self.restart_watcher();
                 }
 
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.style_mut().spacing.button_padding = vec2(8.0, 3.0);
-                    let mut changed = false;
-                    changed |= ui
-                        .selectable_label(
-                            self.theme == ThemeSel::Dark,
-                            egui::RichText::new("☾").size(14.0),
-                        )
-                        .on_hover_text("暗色")
-                        .clicked()
-                        .then(|| self.theme = ThemeSel::Dark)
-                        .is_some();
-                    changed |= ui
-                        .selectable_label(
-                            self.theme == ThemeSel::Light,
-                            egui::RichText::new("☀").size(14.0),
-                        )
-                        .on_hover_text("亮色")
-                        .clicked()
-                        .then(|| self.theme = ThemeSel::Light)
-                        .is_some();
-                    changed |= ui
-                        .selectable_label(
-                            self.theme == ThemeSel::System,
-                            egui::RichText::new("⌂").size(14.0),
-                        )
-                        .on_hover_text("跟随系统")
-                        .clicked()
-                        .then(|| self.theme = ThemeSel::System)
-                        .is_some();
-                    if changed {
-                        self.apply_theme(&ctx);
-                    }
-                    ui.separator();
+                ui.style_mut().spacing.button_padding = vec2(8.0, 3.0);
+                let mut changed = false;
+                changed |= ui
+                    .selectable_label(
+                        self.theme == ThemeSel::Dark,
+                        egui::RichText::new("暗色").size(13.0),
+                    )
+                    .on_hover_text("暗色")
+                    .clicked()
+                    .then(|| self.theme = ThemeSel::Dark)
+                    .is_some();
+                changed |= ui
+                    .selectable_label(
+                        self.theme == ThemeSel::Light,
+                        egui::RichText::new("亮色").size(13.0),
+                    )
+                    .on_hover_text("亮色")
+                    .clicked()
+                    .then(|| self.theme = ThemeSel::Light)
+                    .is_some();
+                changed |= ui
+                    .selectable_label(
+                        self.theme == ThemeSel::System,
+                        egui::RichText::new("系统").size(13.0),
+                    )
+                    .on_hover_text("跟随系统")
+                    .clicked()
+                    .then(|| self.theme = ThemeSel::System)
+                    .is_some();
+                if changed {
+                    self.apply_theme(&ctx);
+                }
+                ui.separator();
 
-                    let mut opts_changed = false;
-                    opts_changed |= ui
-                        .add(
-                            egui::Slider::new(&mut self.opts.max_children, 4..=120).prefix("每层 "),
-                        )
-                        .on_hover_text("每个目录最多列多少项")
-                        .changed();
-                    opts_changed |= ui
-                        .checkbox(&mut self.opts.show_hidden, "隐藏文件")
-                        .on_hover_text("包含以 . 开头的文件")
-                        .changed();
-                    if opts_changed {
-                        self.reload();
-                    }
-                });
+                let mut opts_changed = false;
+                opts_changed |= ui
+                    .add(egui::Slider::new(&mut self.opts.max_children, 4..=120).prefix("每层 "))
+                    .on_hover_text("每个目录最多列多少项")
+                    .changed();
+                opts_changed |= ui
+                    .checkbox(&mut self.opts.show_hidden, "隐藏文件")
+                    .on_hover_text("包含以 . 开头的文件")
+                    .changed();
+                if opts_changed {
+                    self.reload();
+                }
+                ui.separator();
+                let mut scale = ctx.zoom_factor();
+                egui::ComboBox::from_label("界面缩放")
+                    .selected_text(format!("界面 {:.0}%", scale * 100.0))
+                    .show_ui(ui, |ui| {
+                        for value in [0.8, 1.0, 1.25, 1.5, 2.0] {
+                            ui.selectable_value(
+                                &mut scale,
+                                value,
+                                format!("{:.0}%", value * 100.0),
+                            );
+                        }
+                    });
+                if scale != ctx.zoom_factor() {
+                    ctx.set_zoom_factor(scale);
+                }
             });
 
             ui.add_space(6.0);
         });
+        // Panels clip to their previous measured height. Repaint once when wrapping
+        // changes it so the newly sized toolbar is fully visible without another input.
+        let toolbar_height = toolbar.response.rect.height();
+        if (toolbar_height - self.toolbar_height).abs() > 0.5 {
+            self.toolbar_height = toolbar_height;
+            ctx.request_repaint();
+        }
 
-        egui::Panel::bottom("status").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                if let Some(e) = &self.error {
-                    ui.colored_label(Color32::from_rgb(240, 110, 110), e);
-                    return;
-                }
-                let dark = ctx.theme() == egui::Theme::Dark;
-                let dim = if dark {
-                    Color32::from_gray(130)
-                } else {
-                    Color32::from_gray(110)
-                };
-                match self.hover.and_then(|i| self.graph.nodes.get(i)) {
-                    Some(n) => {
-                        ui.label(egui::RichText::new(n.path.display().to_string()).size(11.5));
-                        if n.omitted > 0 {
-                            ui.separator();
+        egui::Panel::bottom("status")
+            .resizable(false)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if let Some(e) = &self.error {
+                        ui.colored_label(Color32::from_rgb(240, 110, 110), e);
+                        return;
+                    }
+                    let dark = ctx.theme() == egui::Theme::Dark;
+                    let dim = if dark {
+                        Color32::from_gray(130)
+                    } else {
+                        Color32::from_gray(110)
+                    };
+                    match self.hover.and_then(|i| self.graph.nodes.get(i)) {
+                        Some(n) => {
+                            ui.label(egui::RichText::new(n.path.display().to_string()).size(11.5));
+                            if n.omitted > 0 {
+                                ui.separator();
+                                ui.label(
+                                    egui::RichText::new(format!("另有 {} 项省略", n.omitted))
+                                        .size(11.5)
+                                        .color(dim),
+                                );
+                            }
+                        }
+                        None => {
+                            let total = self.tree.as_ref().map(tree::count).unwrap_or(0);
                             ui.label(
-                                egui::RichText::new(format!("另有 {} 项省略", n.omitted))
-                                    .size(11.5)
-                                    .color(dim),
+                                egui::RichText::new(format!(
+                                    "{} · {} 个节点 · 单击展开一层 / 双击打开 / 空格预览",
+                                    self.root.display(),
+                                    total
+                                ))
+                                .size(11.5)
+                                .color(dim),
                             );
                         }
                     }
-                    None => {
-                        let total = self.tree.as_ref().map(tree::count).unwrap_or(0);
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "{} · {} 个节点 · 单击展开一层 / 双击打开 / 空格预览",
-                                self.root.display(),
-                                total
-                            ))
-                            .size(11.5)
-                            .color(dim),
-                        );
-                    }
-                }
+                });
             });
-        });
 
-        egui::CentralPanel::default()
+        self.last_canvas = None;
+        self.hover = None;
+        let mut workspace = self.workspace.take().expect("workspace outside render");
+        if let Some(pane) = self.pending_main_pane.take() {
+            workspace.activate_main_pane(pane);
+        }
+        if let Some(id) = self.editors.pending_close() {
+            workspace.activate_editor(id);
+        }
+        let output = egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
-                let dark = ctx.theme() == egui::Theme::Dark;
-                let p = palette(dark);
-                let canvas = ui.available_rect_before_wrap();
-                self.last_canvas = Some(canvas);
-                let response = ui.allocate_rect(canvas, Sense::click_and_drag());
-
-                if self.request_fit {
-                    self.fit(canvas);
-                    self.request_fit = false;
-                }
-
-                if response.dragged() {
-                    self.pan += response.drag_delta();
-                }
-                let (scroll, zoom_delta, pointer) =
-                    ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.pointer.hover_pos()));
-                // 滚轮 = 缩放；触控板捏合也走同一条路径；横向滚动仍用作平移
-                let mut factor = zoom_delta;
-                if response.hovered() && scroll.y.abs() > 0.3 {
-                    factor *= (scroll.y * 0.0022).clamp(-0.4, 0.4) + 1.0;
-                }
-                if (factor - 1.0).abs() > 1e-4 {
-                    let anchor = pointer.unwrap_or(canvas.center());
-                    let before = pos2(
-                        (anchor.x - canvas.min.x - self.pan.x) / self.zoom,
-                        (anchor.y - canvas.min.y - self.pan.y) / self.zoom,
-                    );
-                    self.zoom = (self.zoom * factor).clamp(0.08, 6.0);
-                    self.pan = vec2(
-                        anchor.x - canvas.min.x - before.x * self.zoom,
-                        anchor.y - canvas.min.y - before.y * self.zoom,
-                    );
-                } else if scroll.x != 0.0 && response.hovered() {
-                    self.pan.x += scroll.x;
-                }
-
-                if self.editing.is_some() {
-                    // 备注编辑器打开时，遮罩盖住画布，不吃交互
-                    self.hover = None;
-                    painter_dim(ui, canvas, egui::Theme::Dark == ctx.theme());
-                    return;
-                }
-
-                self.hover = response.hover_pos().and_then(|p| self.hit(canvas, p));
-
-                // 右键：一次性决定位置与目标。放在 secondary_clicked 里，
-                // 否则每帧都会拿 interact_pointer_pos 重建一次菜单，左键也会弹。
-                if response.secondary_clicked() {
-                    let pos = response.interact_pointer_pos();
-                    let idx = pos.and_then(|pp| self.hit(canvas, pp));
-                    self.menu_node = idx;
-                    self.menu = idx.and_then(|i| {
-                        self.graph.nodes.get(i).map(|n| CtxMenu {
-                            pos: pos.unwrap_or_default(),
-                            target: Some(n.path.clone()),
-                            is_dir: n.is_dir,
-                            has_note: self.notes.has(&n.path),
-                            title: n.label.clone(),
-                        })
-                    });
-                }
-
-                if response.double_clicked() {
-                    if let Some(pp) = response.interact_pointer_pos()
-                        && let Some(i) = self.hit(canvas, pp)
-                    {
-                        open_in_os(&self.graph.nodes[i].path.clone());
+                workspace.ui(ui, |ui, pane| match pane {
+                    workspace::Pane::Map => self.map_ui(ui),
+                    workspace::Pane::Preview => self.preview_pane_ui(ui),
+                    workspace::Pane::Editor { id, path, kind } => {
+                        self.editors.ui(ui, *id, path, *kind, &self.notes)
                     }
-                } else if response.clicked()
-                    && let Some(pp) = response.interact_pointer_pos()
-                {
-                    if let Some(i) = self.hit(canvas, pp) {
-                        let (path, is_dir) = {
-                            let n = &self.graph.nodes[i];
-                            (n.path.clone(), n.is_dir)
-                        };
-                        self.activate(&path, is_dir, &ctx);
-                    } else {
-                        self.selected = None;
-                    }
-                }
+                })
+            })
+            .inner;
 
-                self.paint(ui, canvas, &p);
-            });
-
-        self.sync_webview(&ctx);
+        for id in output.close {
+            if self.editors.contains(id) {
+                self.editors.request_close(id);
+                workspace.activate_editor(id);
+                ctx.request_repaint();
+            } else {
+                workspace.close_editor(id);
+            }
+        }
+        self.workspace = Some(workspace);
 
         let dark = ctx.theme() == egui::Theme::Dark;
         let p = palette(dark);
-        self.zoom_bar(&ctx, &p);
-        self.preview_ui(&ctx, &p);
-        self.context_menu_ui(&ctx, frame, &p);
+        if self.last_canvas.is_some() {
+            self.zoom_bar(&ctx, &p);
+        }
+        self.context_menu_ui(&ctx, &p);
     }
 }
 
 impl App {
+    fn map_ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let dark = ctx.theme() == egui::Theme::Dark;
+        let p = palette(dark);
+        let canvas = ui.available_rect_before_wrap();
+        if let Some(previous) = self.map_size {
+            self.pan += (canvas.size() - previous) * 0.5;
+        }
+        self.map_size = Some(canvas.size());
+        self.last_canvas = Some(canvas);
+        let response = ui.allocate_rect(canvas, Sense::click_and_drag());
+
+        if self.request_fit {
+            self.fit(canvas);
+            self.request_fit = false;
+        }
+
+        if response.dragged() {
+            self.pan += response.drag_delta();
+        }
+        let (scroll, zoom_delta, pointer) =
+            ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.pointer.hover_pos()));
+        // 滚轮 = 缩放；触控板捏合也走同一条路径；横向滚动仍用作平移
+        let mut factor = zoom_delta;
+        if response.hovered() && scroll.y.abs() > 0.3 {
+            factor *= (scroll.y * 0.0022).clamp(-0.4, 0.4) + 1.0;
+        }
+        if response.hovered() && (factor - 1.0).abs() > 1e-4 {
+            let anchor = pointer.unwrap_or(canvas.center());
+            let before = pos2(
+                (anchor.x - canvas.min.x - self.pan.x) / self.zoom,
+                (anchor.y - canvas.min.y - self.pan.y) / self.zoom,
+            );
+            self.zoom = (self.zoom * factor).clamp(0.08, 6.0);
+            self.pan = vec2(
+                anchor.x - canvas.min.x - before.x * self.zoom,
+                anchor.y - canvas.min.y - before.y * self.zoom,
+            );
+        } else if scroll.x != 0.0 && response.hovered() {
+            self.pan.x += scroll.x;
+        }
+
+        self.hover = response.hover_pos().and_then(|p| self.hit(canvas, p));
+
+        if response.secondary_clicked() {
+            self.menu = response.interact_pointer_pos().and_then(|pos| {
+                let node = self
+                    .hit(canvas, pos)
+                    .and_then(|i| self.graph.nodes.get(i))?;
+                Some(CtxMenu {
+                    pos,
+                    target: Some(node.path.clone()),
+                    is_dir: node.is_dir,
+                    has_note: self.notes.has(&node.path),
+                    title: node.label.clone(),
+                })
+            });
+        }
+
+        if response.double_clicked() {
+            if let Some(pp) = response.interact_pointer_pos()
+                && let Some(i) = self.hit(canvas, pp)
+            {
+                let node = &self.graph.nodes[i];
+                if matches!(node.kind, Kind::Text | Kind::Code) {
+                    self.pending_file = Some(node.path.clone());
+                    ctx.request_repaint();
+                } else {
+                    open_in_os(&node.path);
+                }
+            }
+        } else if response.clicked()
+            && let Some(pp) = response.interact_pointer_pos()
+        {
+            if let Some(i) = self.hit(canvas, pp) {
+                let (path, is_dir) = {
+                    let n = &self.graph.nodes[i];
+                    (n.path.clone(), n.is_dir)
+                };
+                self.activate(&path, is_dir, &ctx);
+            } else {
+                self.selected = None;
+            }
+        }
+
+        self.paint(ui, canvas, &p);
+    }
+
     fn handle_keys(&mut self, ctx: &egui::Context) {
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::O)) {
+            if let Some(path) = self.selected.as_ref().filter(|path| path.is_file()) {
+                self.pending_file = Some(path.clone());
+            }
+            return;
+        }
         if ctx.egui_wants_keyboard_input() {
             return;
         }
@@ -1265,15 +1097,17 @@ impl App {
                 self.close_preview();
             } else if let Some(p) = self.selected.clone() {
                 self.open_preview(p, ctx);
+                self.pending_main_pane = Some(workspace::MainPane::Preview);
             }
         }
     }
 
     fn zoom_bar(&mut self, ctx: &egui::Context, p: &Palette) {
         egui::Area::new(egui::Id::unique("zoomctl"))
-            .anchor(Align2::LEFT_BOTTOM, vec2(16.0, -16.0))
+            .fixed_pos(self.last_canvas.expect("visible canvas").left_bottom() + vec2(12.0, -46.0))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
+                ui.set_clip_rect(self.last_canvas.expect("visible canvas"));
                 egui::Frame::NONE
                     .fill(p.node_fill)
                     .stroke(Stroke::new(1.0, p.stroke))
@@ -1282,7 +1116,7 @@ impl App {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.style_mut().spacing.item_spacing.x = 4.0;
-                            if ui.small_button("−").clicked() {
+                            if ui.small_button("-").clicked() {
                                 self.zoom = (self.zoom / 1.2).clamp(0.08, 6.0);
                             }
                             ui.label(
@@ -1301,107 +1135,95 @@ impl App {
             });
     }
 
-    fn preview_ui(&mut self, ctx: &egui::Context, p: &Palette) {
+    fn preview_pane_ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let p = palette(ctx.theme() == egui::Theme::Dark);
         if !self.preview.open {
+            ui.centered_and_justified(|ui| {
+                ui.label("选中节点后按空格预览");
+            });
             return;
         }
         let mut close = false;
-        let top = 70.0;
-        let max_h = (ctx.content_rect().height() - top - 26.0).max(150.0);
-        let text_max = (max_h - 92.0).max(80.0);
-
-        egui::Window::new("preview")
-            .id(egui::Id::unique("preview_win"))
-            .title_bar(false)
-            .resizable(true)
-            .anchor(Align2::RIGHT_TOP, vec2(-16.0, top))
-            .default_width(384.0)
-            .min_width(220.0)
-            .min_height(120.0)
-            .max_height(max_h)
-            .frame(
-                egui::Frame::NONE
-                    .fill(p.node_fill)
-                    .stroke(Stroke::new(1.0, p.stroke))
-                    .corner_radius(11.0)
-                    .inner_margin(egui::Margin::same(11)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let title = self
-                        .preview
-                        .path
-                        .as_ref()
-                        .and_then(|x| x.file_name())
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    ui.label(
-                        egui::RichText::new(truncate(&title, 34))
-                            .strong()
-                            .size(12.5)
-                            .color(p.text),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .small_button(egui::RichText::new("×").size(14.0))
-                            .on_hover_text("关闭（空格 / Esc）· 系统预览 ⌘Y")
-                            .clicked()
-                        {
-                            close = true;
-                        }
-                    });
+        let max_h = ui.available_height();
+        let text_max = (max_h - 40.0).max(0.0);
+        ui.horizontal(|ui| {
+            let title = self
+                .preview
+                .path
+                .as_ref()
+                .and_then(|x| x.file_name())
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            ui.label(
+                egui::RichText::new(truncate(&title, 34))
+                    .strong()
+                    .size(12.5)
+                    .color(p.text),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let close_button = ui
+                    .small_button(egui::RichText::new("×").size(14.0))
+                    .on_hover_text("关闭（空格 / Esc）· 系统预览 Ctrl/Cmd+Y");
+                close_button.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "关闭预览")
                 });
-                ui.add_space(5.0);
-
-                if self.preview.loading {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(egui::RichText::new("加载中…").size(11.0).color(p.meta));
-                    });
-                } else if let Some(e) = &self.preview.error {
-                    ui.colored_label(Color32::from_rgb(236, 120, 120), e);
-                }
-
-                match &self.preview.data {
-                    Some(preview::Data::Image(_)) => {
-                        if let Some(tex) = &self.preview.texture {
-                            let size = tex.resolution_vec2();
-                            let avail_w = ui.available_width().max(120.0);
-                            let avail_h = (max_h - 92.0).max(120.0);
-                            let scale = (avail_w / size.x).min(avail_h / size.y).min(1.8);
-                            ui.add(egui::Image::new(egui::load::SizedTexture::new(
-                                tex.id(),
-                                size * scale,
-                            )));
-                        }
-                    }
-                    Some(preview::Data::Text(t)) => {
-                        egui::ScrollArea::vertical()
-                            .max_height(text_max)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(t).monospace().size(10.5).color(p.text),
-                                    )
-                                    .wrap(),
-                                );
-                            });
-                    }
-                    Some(preview::Data::Info(t)) => {
-                        egui::ScrollArea::vertical()
-                            .max_height(text_max)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                ui.label(egui::RichText::new(t).size(11.5).color(p.text));
-                            });
-                    }
-                    None => {}
+                if close_button.clicked() {
+                    close = true;
                 }
             });
+        });
+        ui.add_space(5.0);
+
+        if self.preview.loading {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(egui::RichText::new("加载中…").size(11.0).color(p.meta));
+            });
+        } else if let Some(e) = &self.preview.error {
+            ui.colored_label(Color32::from_rgb(236, 120, 120), e);
+        }
+
+        match &self.preview.data {
+            Some(preview::Data::Image(_)) => {
+                if let Some(tex) = &self.preview.texture {
+                    let size = tex.resolution_vec2();
+                    let avail_w = ui.available_width().max(120.0);
+                    let avail_h = (max_h - 40.0).max(1.0);
+                    let scale = (avail_w / size.x).min(avail_h / size.y).min(1.8);
+                    ui.add(egui::Image::new(egui::load::SizedTexture::new(
+                        tex.id(),
+                        size * scale,
+                    )));
+                }
+            }
+            Some(preview::Data::Text(t)) => {
+                egui::ScrollArea::vertical()
+                    .max_height(text_max)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(t).monospace().size(10.5).color(p.text),
+                            )
+                            .wrap(),
+                        );
+                    });
+            }
+            Some(preview::Data::Info(t)) => {
+                egui::ScrollArea::vertical()
+                    .max_height(text_max)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new(t).size(11.5).color(p.text));
+                    });
+            }
+            None => {}
+        }
 
         if close {
             self.close_preview();
+            ctx.request_repaint();
         }
     }
 
@@ -1480,17 +1302,14 @@ impl App {
             let branch = branch_color(n.branch);
             let selected = self.selected.as_deref() == Some(n.path.as_path());
             let hovered = self.hover == Some(i);
-
             let root_color = Color32::from_rgb(94, 108, 214);
             let branch = if n.depth == 0 { root_color } else { branch };
 
             let fill = if n.depth == 0 {
                 root_color
             } else if n.is_dir {
-                // 卡片统一中性底色，分支色只留在色条/图标/连线上；
-                // 展开的分支给一点底色，用来说明「这一支是活的」。
-                let a = if n.expanded { 0.14 } else { 0.0 };
-                let base = mix(pal.node_fill, branch, a);
+                let amount = if n.expanded { 0.14 } else { 0.0 };
+                let base = mix(pal.node_fill, branch, amount);
                 if hovered {
                     mix(base, branch, 0.08)
                 } else {
@@ -1636,15 +1455,8 @@ impl App {
     }
 }
 
-/// 备注编辑器打开时的画布遮罩
-fn painter_dim(ui: &egui::Ui, canvas: Rect, dark: bool) {
-    let a = if dark { 150 } else { 110 };
-    ui.painter_at(canvas)
-        .rect_filled(canvas, 0.0, Color32::from_rgba_unmultiplied(10, 12, 18, a));
-}
-
 impl App {
-    fn context_menu_ui(&mut self, ctx: &egui::Context, frame: &eframe::Frame, pal: &Palette) {
+    fn context_menu_ui(&mut self, ctx: &egui::Context, pal: &Palette) {
         let Some(menu) = &self.menu else { return };
         let pos = menu.pos;
         let title = menu.title.clone();
@@ -1702,12 +1514,15 @@ impl App {
                             } else {
                                 "添加备注…"
                             },
-                            "⌘E",
+                            "Ctrl/Cmd+E",
                         ) {
                             action = Some("note");
                         }
                         if has_note && menu_item(ui, pal, "清除备注", "") {
                             action = Some("clear");
+                        }
+                        if !is_dir && menu_item(ui, pal, "编辑文件…", "Ctrl/Cmd+O") {
+                            action = Some("edit_file");
                         }
                         ui.add_space(2.0);
                         ui.separator();
@@ -1715,7 +1530,7 @@ impl App {
                         if !is_dir && menu_item(ui, pal, "用默认程序打开", "") {
                             action = Some("open");
                         }
-                        if menu_item(ui, pal, "在访达中显示", "") {
+                        if menu_item(ui, pal, "显示所在位置", "") {
                             action = Some("reveal");
                         }
                     });
@@ -1723,7 +1538,7 @@ impl App {
         let area_rect = resp.response.rect;
 
         // 点别处或按 Esc 关闭
-        let clicked_out = ctx.input(|i| i.pointer.any_click())
+        let clicked_out = ctx.input(|i| i.pointer.primary_clicked())
             && ctx
                 .input(|i| i.pointer.interact_pos())
                 .map(|p| !area_rect.contains(p))
@@ -1733,15 +1548,23 @@ impl App {
         match action {
             Some("note") => {
                 if let Some(t) = target.clone() {
-                    self.open_note(t, ctx, frame);
+                    self.pending_note = Some(t);
+                    ctx.request_repaint();
                 }
                 self.menu = None;
             }
             Some("clear") => {
-                if let Some(t) = &target {
-                    self.notes.set(t, String::new());
+                if let Some(t) = &target
+                    && let Err(error) = self.editors.clear_note(t, &mut self.notes)
+                {
+                    self.error = Some(format!("清除备注失败：{error}"));
                 }
                 self.menu = None;
+            }
+            Some("edit_file") => {
+                self.pending_file = target.clone();
+                self.menu = None;
+                ctx.request_repaint();
             }
             Some("open") => {
                 if let Some(t) = &target {
@@ -1785,6 +1608,7 @@ fn menu_item(ui: &mut egui::Ui, pal: &Palette, label: &str, hint: &str) -> bool 
     let h = 24.0;
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
     let hot = resp.hovered();
     if hot {
         ui.painter()
