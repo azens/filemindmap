@@ -4,9 +4,9 @@
 [![Release](https://github.com/azens/filemindmap/actions/workflows/release.yml/badge.svg)](https://github.com/azens/filemindmap/actions/workflows/release.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-把文件夹投影成一张思维导图。纯 Rust（eframe/egui），单二进制，无 Electron。备注编辑器用内嵌 WKWebView 承载 CodeMirror 6。
+把文件夹投影成一张思维导图。纯 Rust（eframe/egui），单二进制，无 Electron、WebView 或 Node.js 运行时。内置原生 Markdown、纯文本和代码编辑器。
 
-文件系统是唯一事实来源——不拥有、不改名、不移动任何文件，图只是阅读层。
+图是文件系统的投影，不改名、不移动文件；只有在文件编辑器里明确保存时才写入原文件。节点备注独立保存。
 
 ## 运行
 
@@ -14,7 +14,7 @@
 cargo run --release -- ~/某个目录
 ```
 
-产物：`target/release/filemindmap`（macOS arm64 约 16MB）。
+产物：`target/release/filemindmap`。
 
 ## 逐层展开
 
@@ -34,18 +34,21 @@ cargo run --release -- ~/某个目录
 
 ## 交互
 
-字体走 macOS 系统字体：拉丁用 **SF Pro**（`/System/Library/Fonts/SFNS.ttf`），中文用 **苹方**（扫描 `AssetsV2` 里带哈希的 `PingFang.ttc`），等宽用 **SF Mono**。找不到就依次退到冬青黑体、STHeiti、Arial Unicode。Windows / Linux 上保持 egui 自带字体。
+字体优先使用系统字体：macOS 使用 SF Pro、SF Mono 和中文回退字体；Windows 从系统字体目录读取 Segoe UI、Consolas、微软雅黑等；Linux 优先通过 fontconfig 查找字体，再尝试常见字体路径。保留 egui 内置回退，并内置现代单色 Noto Emoji 回退（[SIL OFL 许可证](assets/fonts/OFL-NotoEmoji.txt)）；中文显示仍需要系统安装中文字体。界面按逻辑点布局，适配系统 DPI，可在工具栏选择 80%–200% 界面缩放，编辑器字号单独可调。
 
 窗口没有系统标题栏：工具栏直接占据标题栏位置，左侧留出红黄绿按钮的空间。进入全屏时系统自动隐藏这三个按钮，工具栏随之前移。
 
 | 操作 | 效果 |
 |---|---|
-| 右键节点 | 主题化菜单：备注、打开、在访达中显示 |
-| ⌘E | 编辑选中节点的备注 |
-| ⌘Y | 用系统 Quick Look 打开当前预览 |
+| 右键节点 | 主题化菜单：编辑文件、备注、用默认程序打开、显示位置 |
+| Ctrl/Cmd+E | 编辑选中节点的备注 |
+| Ctrl/Cmd+O | 在内置编辑器中编辑选中文件 |
+| Ctrl/Cmd+S | 保存当前编辑文件或备注 |
+| Ctrl/Cmd+F | 查找；可展开替换栏 |
+| Ctrl/Cmd+Y | 用系统 Quick Look 打开当前预览 |
 | 单击文件夹 | 展开 / 收起一层（保持该节点在屏幕原位） |
 | 单击文件 | 选中 |
-| 双击节点 | 用系统默认程序打开 |
+| 双击文本或代码节点 | 使用内置编辑器；其它类型交给默认程序 |
 | **空格** | 预览选中项；预览开着时再按一次关闭 |
 | Esc | 关闭预览 |
 | **滚轮 / 双指捏合** | **以指针为中心缩放**（8%–600%），卡片、文字、图标、连线、描边按同一比例缩放 |
@@ -63,19 +66,38 @@ cargo run --release -- ~/某个目录
 
 ## 备注
 
-右键任意节点 →「添加备注…」（或选中后按 ⌘E），弹出一个 CodeMirror 6 编辑器（Markdown 语法高亮、行号、自动括号、搜索面板）。输入即保存（500ms 防抖），Esc 或 ⌘↵ 关闭。
+右键任意节点 →「添加备注…」（或选中后按 Ctrl/Cmd+E），在工作区中打开原生 Markdown 备注标签。输入即保存（500ms 防抖）；Esc、Ctrl/Cmd+Enter 或标签关闭按钮会先保存，再关闭当前备注。保存失败会保留编辑器并显示错误。
 
 备注不写进被浏览的目录，存在 `~/.filemindmap/notes.json`，key 是文件的绝对路径。有备注的节点右上角有个琥珀色小圆点。
 
-编辑器是嵌在窗口里的 WKWebView（`wry`），CM6 打包成单文件 JS，用 `include_str!` 编进二进制——不需要联网，也没有额外运行时。
+## 文件编辑
 
-```bash
-cd web && npm install && npm run build   # 改过 web/src 之后重新打包
-```
+双击 Markdown、纯文本或代码节点，或选中文件后点击「编辑文件」/ 按 Ctrl/Cmd+O。文件以 UTF-8 读取，非 UTF-8 文件显示读取错误，不会当作空文档覆盖。
+
+编辑器使用 egui `TextEdit` 与 `egui_extras/syntect`，按文件扩展名选择语法高亮，支持撤销/重做、查找与全部替换、换行切换及字号调整。文件需按 Ctrl/Cmd+S 或点击「保存」才写入；关闭未保存文件时可选择保存、放弃或取消。保存前检查磁盘内容是否已被外部修改，发现冲突时保留缓冲区并拒绝覆盖。
+
+文件和备注先完整暂存到同目录并同步，再替换原文件；暂存失败不会截断旧内容。保存保留原有权限，符号链接沿用其目标，拒绝绕过只读设置；Unix 上保留所属用户/组，无法保留时拒绝替换。替换前检查外部修改，但这不是针对任意外部写入者的排他锁。
+
+这是源码编辑器，不是 Markdown 所见即所得编辑器。目前没有行号栏、括号辅助、代码补全、诊断或折叠；不面向超大文件编辑。
+
+## 工作区布局
+
+工作区由 `egui_tiles` 管理，思维导图、预览、每份文件和备注都是独立面板：
+
+默认导图与预览共用标签组，打开文档后与导图并排显示，避免空预览挤占空间；关闭预览会返回导图。
+
+- 拖动标签到另一组标签栏，可以合并分组、调整标签顺序。
+- 拖动标签到目标区域的边缘，可以上下或左右拆分工作区。
+- 拖动面板之间的分隔线，可以调整各区域尺寸。
+- 多份文件和备注可以并排显示，也可以放在同一组标签中切换；切换和重排保留编辑内容及撤销历史。
+
+所有面板由 egui 统一布局、绘制和裁剪，拖拽时无需隐藏编辑器，也没有原生子窗口遮挡问题。
+
+布局当前仅在本次运行中保留，重启恢复默认布局。
 
 ## 预览
 
-预览框固定在画布**右上角**，高度随内容向下生长（最多到画布底部，超出则内部滚动），右下角可拖拽调整宽高。
+预览是可拖拽、拆分和重排的工作区面板。选中节点后按空格加载内容，再按空格或面板内关闭按钮清空预览。
 
 - 图片：png / jpg / gif / webp / bmp / ico，最长边压到 2400px
 - 文本：md / txt / rs / json / toml / yaml / py / go / js / sql … 前 500 行
@@ -94,10 +116,9 @@ src/
 │               展开的文件夹用圆角容器框住直接子项（根节点不框）。
 ├── watcher.rs  notify 递归监听 + 事件防抖，产出"需要重扫的目录"。
 ├── notes.rs    备注存储（~/.filemindmap/notes.json）。
-web/
-├── editor.html 备注面板外壳（HTML + CSS）
-├── src/main.js CM6 编辑器与 IPC 桥
-└── dist/       esbuild 产物，被 include_str! 编进二进制
+├── workspace.rs 可拖拽拆分、重排的工作区与面板类型。
+├── editor.rs   原生文档编辑器、语法高亮、查找替换与保存。
+├── fonts.rs    跨平台系统字体与中文回退。
 ├── preview.rs  后台加载预览，mpsc 回传。
 └── main.rs     主题调色板、图标绘制、卡片绘制、交互、跨平台打开。
 ```
@@ -109,7 +130,7 @@ FMM_DUMP=1 ./filemindmap ~/dir                  # 只打印树与布局坐标，
 FMM_THEME=dark ./filemindmap ~/dir              # 指定主题 dark|light|system
 FMM_ZOOM=1.0 ./filemindmap ~/dir                # 指定初始缩放（不自动适配）
 FMM_OPEN_NOTE=~/dir/a.md ./filemindmap ~/dir    # 启动即打开该节点的备注编辑器
-FMM_SELFTEST=1 FMM_OPEN_NOTE=... ./filemindmap  # 注入一段文本走完整的保存链路
+FMM_OPEN_FILE=~/dir/a.md ./filemindmap ~/dir    # 启动即编辑实际文件
 FMM_PREVIEW=~/dir/note.md ./filemindmap ~/dir   # 启动即打开该文件预览
 ```
 
@@ -123,10 +144,7 @@ cargo test --release
 
 流水线在 `.github/workflows/`：
 
-**CI**（push 到 main / PR）跑三件事：
-1. 重建 `web/dist/editor.js` 并与仓库里的比对——编辑器脚本是 `include_str!` 编进二进制的，产物和源码脱节会导致「本地能编译但跑的是旧编辑器」
-2. `cargo fmt --check`、`cargo clippy --all-targets -D warnings`、`cargo test`
-3. 构建并跑一次 `FMM_DUMP=1` 冒烟测试
+**CI**（push 到 main / PR）在 macOS、Linux 和 Windows 上运行 `cargo fmt --check`、`cargo clippy --all-targets --release -- -D warnings`、`cargo test --release`，再构建并执行 `FMM_DUMP=1` 布局冒烟测试。
 
 **Release**（推 `v*` 标签，或手动触发）：
 - 分别构建 `aarch64-apple-darwin` 与 `x86_64-apple-darwin`，用 `lipo` 合成通用二进制
@@ -143,21 +161,21 @@ git tag v0.1.0 && git push origin v0.1.0
 xattr -dr com.apple.quarantine /Applications/FileMindMap.app
 ```
 
-本地构建要改前端时：
+本地构建：
 
 ```bash
-cd web && npm install && npm run build && cd .. && cargo build --release
+cargo build --release
 ```
 
 覆盖：默认只展开一层、expand 幂等、深层定位、重扫保留子树、目录优先排序。
 
 ## 已知限制
 
-- 备注编辑器是模态全屏浮层：打开时画布不可交互。
-- WebView 与 egui 的坐标系在 macOS 上有几十点竖向偏移（随窗口初始化时机变化），用四周留白吸收，不做像素级贴合。
 - 备注绑定绝对路径，文件改名或移动后失联。
 - 每层最多 120 项，超出只在状态栏提示，没有「加载更多」。
 - 主题选择不持久化，重启回默认（跟随系统）。
+- 工作区布局与界面缩放尚未持久化。
+- Windows / Linux 的字体与中文输入法效果需要在对应系统验证；缺少中文字体时请安装 Noto CJK 等字体。
 - Quick Look 依赖 macOS；Windows / Linux 上退化为元信息卡片。
 - 未签名，首次打开需在「隐私与安全性」里放行。
 - 苹方是 76MB 的 TTC，整份读进内存（egui 需要完整字节），常驻占用偏高。

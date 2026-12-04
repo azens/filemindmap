@@ -15,37 +15,19 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
-  # 编辑器脚本是 include_str! 编进二进制的，产物必须和源码一致，
-  # 否则别人 clone 下来能编译，但跑的是旧的编辑器。
-  # 只跑 Node，不需要 macOS；放到 ubuntu 上能躲开 arm64 runner 的长队
-  editor-bundle:
-    name: Editor bundle in sync
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-
-      - name: Rebuild and compare
-        run: |
-          npm ci --prefix web
-          npm run build --prefix web
-          if ! git diff --quiet -- web/dist/editor.js; then
-            echo "::error::web/dist/editor.js 与 web/src 不同步，请本地执行 (cd web && npm run build) 后提交"
-            git diff --stat -- web/dist/editor.js
-            exit 1
-          fi
-          echo "编辑器产物与源码一致"
-
   check:
     name: Format · Clippy · Test
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
+
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libx11-dev libudev-dev fonts-noto-cjk mesa-vulkan-drivers libvulkan1
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -68,4 +50,7 @@ jobs:
         run: cargo build --release
 
       - name: Smoke test (启动即退出的布局导出)
-        run: FMM_DUMP=1 ./target/release/filemindmap . | head -5
+        shell: bash
+        run: |
+          FMM_DUMP=1 ./target/release/filemindmap . > layout-smoke.txt
+          head -5 layout-smoke.txt
