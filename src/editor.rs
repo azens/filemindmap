@@ -1,0 +1,588 @@
+//! Native source editors. Note autosave and explicit file saves share document state.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use crate::notes::Notes;
+use eframe::egui;
+
+pub type EditorId = u64;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DocumentKind {
+    Note,
+    File,
+}
+
+const DEBOUNCE: Duration = Duration::from_millis(500);
+
+struct Document {
+    path: PathBuf,
+    kind: DocumentKind,
+    text: String,
+    saved: String,
+    loaded: bool,
+    error: Option<String>,
+    changed_at: Option<Instant>,
+    save_requested: bool,
+    closing: bool,
+    discard: bool,
+    blocked: bool,
+    initial_focus: bool,
+    wrap: bool,
+    font_size: f32,
+    search_open: bool,
+    replace_open: bool,
+    query: String,
+    replacement: String,
+    search_from: usize,
+}
+
+impl Document {
+    fn new(path: &Path, kind: DocumentKind, notes: &Notes) -> Self {
+        let content = match kind {
+            DocumentKind::Note => Ok(notes.get(path).unwrap_or_default().to_owned()),
+            DocumentKind::File => std::fs::read_to_string(path),
+        };
+        let loaded = content.is_ok();
+        let (text, error) = match content {
+            Ok(text) => (text, None),
+            Err(error) => (
+                String::new(),
+                Some(format!("读取 {} 失败：{error}", path.display())),
+            ),
+        };
+        Self {
+            path: path.to_owned(),
+            kind,
+            saved: text.clone(),
+            text,
+            loaded,
+            error,
+            changed_at: None,
+            save_requested: false,
+            closing: false,
+            discard: false,
+            blocked: false,
+            initial_focus: true,
+            wrap: true,
+            font_size: 14.0,
+            search_open: false,
+            replace_open: false,
+            query: String::new(),
+            replacement: String::new(),
+            search_from: 0,
+        }
+    }
+
+    fn dirty(&self) -> bool {
+        self.text != self.saved
+    }
+
+    fn edited(&mut self) {
+        self.changed_at = Some(Instant::now());
+        self.blocked = false;
+    }
+
+    fn due(&self, now: Instant) -> bool {
+        self.loaded
+            && (self.save_requested
+                || (self.kind == DocumentKind::Note
+                    && !self.blocked
+                    && (self.closing
+                        || self
+                            .changed_at
+                            .is_some_and(|at| now.duration_since(at) >= DEBOUNCE))))
+    }
+
+    fn save_file(&self) -> std::io::Result<()> {
+        let current = std::fs::read_to_string(&self.path)?;
+        if current != self.saved {
+            return Err(std::io::Error::other(
+                "文件已被外部修改；未覆盖磁盘内容。请先另行保留编辑内容并重新打开文件",
+            ));
+        }
+        std::fs::write(&self.path, &self.text)
+    }
+}
+
+pub struct Editors {
+    documents: HashMap<EditorId, Document>,
+    last_error: Option<String>,
+    close_cancelled: bool,
+}
+
+impl Editors {
+    pub fn new() -> Self {
+        Self {
+            documents: HashMap::new(),
+            last_error: None,
+            close_cancelled: false,
+        }
+    }
+
+    pub fn contains(&self, id: EditorId) -> bool {
+        self.documents.contains_key(&id)
+    }
+    pub fn is_empty(&self) -> bool {
+        self.documents.is_empty()
+    }
+    pub fn take_error(&mut self) -> Option<String> {
+        self.last_error.take()
+    }
+    pub fn take_close_cancelled(&mut self) -> bool {
+        let cancelled = std::mem::take(&mut self.close_cancelled);
+        if cancelled {
+            for doc in self.documents.values_mut() {
+                doc.closing = false;
+            }
+        }
+        cancelled
+    }
+
+    pub fn pending_close(&self) -> Option<EditorId> {
+        self.documents.iter().find_map(|(&id, doc)| {
+            (doc.closing && doc.kind == DocumentKind::File && doc.dirty()).then_some(id)
+        })
+    }
+
+    pub fn request_close(&mut self, id: EditorId) {
+        if let Some(doc) = self.documents.get_mut(&id) {
+            doc.closing = true;
+            doc.blocked = false;
+        }
+    }
+
+    pub fn request_close_all(&mut self) {
+        for doc in self.documents.values_mut() {
+            doc.closing = true;
+            doc.blocked = false;
+        }
+    }
+
+    pub fn clear_note(&mut self, path: &Path, notes: &mut Notes) -> std::io::Result<()> {
+        notes.set(path, String::new())?;
+        for doc in self.documents.values_mut() {
+            if doc.kind == DocumentKind::Note && doc.path == path {
+                doc.text.clear();
+                doc.saved.clear();
+                doc.changed_at = None;
+                doc.save_requested = false;
+                doc.error = None;
+                doc.blocked = false;
+                doc.search_from = 0;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn poll(&mut self, notes: &mut Notes, ctx: &egui::Context) -> Vec<EditorId> {
+        self.poll_with(Instant::now(), ctx, |path, text| notes.set(path, text))
+    }
+
+    fn poll_with(
+        &mut self,
+        now: Instant,
+        ctx: &egui::Context,
+        mut save_note: impl FnMut(&Path, String) -> std::io::Result<()>,
+    ) -> Vec<EditorId> {
+        let mut closed = Vec::new();
+        for (&id, doc) in &mut self.documents {
+            if doc.discard || (doc.closing && (!doc.loaded || !doc.dirty())) {
+                closed.push(id);
+                continue;
+            }
+            if !doc.dirty() {
+                doc.changed_at = None;
+                doc.save_requested = false;
+                continue;
+            }
+            if doc.due(now) {
+                doc.save_requested = false;
+                let result = match doc.kind {
+                    DocumentKind::Note => save_note(&doc.path, doc.text.clone()),
+                    DocumentKind::File => doc.save_file(),
+                };
+                match result {
+                    Ok(()) => {
+                        doc.saved.clone_from(&doc.text);
+                        doc.changed_at = None;
+                        doc.error = None;
+                        doc.blocked = false;
+                        if doc.closing {
+                            closed.push(id);
+                        }
+                    }
+                    Err(error) => {
+                        let message = format!("保存 {} 失败：{error}", doc.path.display());
+                        doc.error = Some(message.clone());
+                        self.last_error = Some(message);
+                        doc.blocked = true;
+                        if doc.closing {
+                            self.close_cancelled = true;
+                        }
+                        doc.closing = false;
+                    }
+                }
+            }
+            if doc.kind == DocumentKind::Note
+                && !doc.blocked
+                && let Some(at) = doc.changed_at
+            {
+                ctx.request_repaint_after(DEBOUNCE.saturating_sub(now.duration_since(at)));
+            }
+        }
+        for id in &closed {
+            self.documents.remove(id);
+        }
+        closed
+    }
+
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        id: EditorId,
+        path: &Path,
+        kind: DocumentKind,
+        notes: &Notes,
+    ) {
+        let doc = self
+            .documents
+            .entry(id)
+            .or_insert_with(|| Document::new(path, kind, notes));
+        if !doc.loaded {
+            if let Some(error) = &doc.error {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
+            if ui.button("重试读取").clicked() {
+                *doc = Document::new(path, kind, notes);
+            }
+            return;
+        }
+        let editor_id = egui::Id::unique(("native_document", id));
+        let search_id = egui::Id::unique(("document_search", id));
+        let replacement_id = egui::Id::unique(("document_replacement", id));
+        let owns_focus = ui.memory(|m| {
+            m.has_focus(editor_id) || m.has_focus(search_id) || m.has_focus(replacement_id)
+        });
+        let text_filter = egui::EventFilter {
+            escape: true,
+            horizontal_arrows: true,
+            vertical_arrows: true,
+            ..Default::default()
+        };
+        let mut focus_search = false;
+        let mut search_selection = None;
+        let mut close_requested = false;
+        if owns_focus {
+            ui.input_mut(|input| {
+                if input.consume_key(egui::Modifiers::COMMAND, egui::Key::F) {
+                    doc.search_open = true;
+                    focus_search = true;
+                }
+                if input.consume_key(egui::Modifiers::COMMAND, egui::Key::S) {
+                    doc.save_requested = true;
+                }
+                if input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                    || input.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)
+                {
+                    doc.closing = true;
+                    doc.blocked = false;
+                    close_requested = true;
+                }
+            });
+        }
+        if close_requested {
+            ui.ctx().request_repaint();
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("保存").clicked() {
+                doc.save_requested = true;
+            }
+            ui.label(if doc.dirty() {
+                "未保存"
+            } else {
+                "已保存"
+            });
+            ui.checkbox(&mut doc.wrap, "自动换行");
+            ui.add_sized(
+                [200.0, ui.spacing().interact_size.y],
+                egui::Slider::new(&mut doc.font_size, 10.0..=24.0).text("字号"),
+            );
+            ui.toggle_value(&mut doc.search_open, "查找");
+        });
+        if let Some(error) = &doc.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        if doc.closing && doc.kind == DocumentKind::File && doc.dirty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("文件有未保存的更改");
+                if ui.button("保存并关闭").clicked() {
+                    doc.save_requested = true;
+                }
+                if ui.button("放弃更改").clicked() {
+                    doc.discard = true;
+                }
+                if ui.button("取消").clicked() {
+                    doc.closing = false;
+                    self.close_cancelled = true;
+                }
+            });
+        }
+        if doc.search_open {
+            ui.horizontal_wrapped(|ui| {
+                let response = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut doc.query)
+                            .id(search_id)
+                            .event_filter(text_filter)
+                            .desired_width((ui.available_width() * 0.55).max(40.0))
+                            .hint_text("查找（区分大小写）"),
+                    )
+                    .accessible_name("查找（区分大小写）");
+                if focus_search {
+                    response.request_focus();
+                }
+                if response.changed() {
+                    doc.search_from = 0;
+                }
+                if ui.button("下一个").clicked() && !doc.query.is_empty() {
+                    let start = doc.search_from.min(doc.text.len());
+                    let found = doc.text[start..]
+                        .find(&doc.query)
+                        .map(|n| start + n)
+                        .or_else(|| doc.text[..start].find(&doc.query));
+                    if let Some(start) = found {
+                        let end = start + doc.query.len();
+                        search_selection = Some(egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(doc.text[..start].chars().count()),
+                            egui::text::CCursor::new(doc.text[..end].chars().count()),
+                        ));
+                        doc.search_from = end;
+                    }
+                }
+                ui.checkbox(&mut doc.replace_open, "替换");
+            });
+            if doc.replace_open {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut doc.replacement)
+                            .id(replacement_id)
+                            .event_filter(text_filter)
+                            .desired_width((ui.available_width() * 0.55).max(40.0))
+                            .hint_text("替换为"),
+                    )
+                    .accessible_name("替换为");
+                    if ui
+                        .add_enabled(!doc.query.is_empty(), egui::Button::new("全部替换"))
+                        .clicked()
+                        && doc.text.contains(&doc.query)
+                    {
+                        doc.text = doc.text.replace(&doc.query, &doc.replacement);
+                        doc.search_from = 0;
+                        doc.edited();
+                    }
+                });
+            }
+        }
+        let theme = if ui.visuals().dark_mode {
+            egui_extras::syntax_highlighting::CodeTheme::dark(doc.font_size)
+        } else {
+            egui_extras::syntax_highlighting::CodeTheme::light(doc.font_size)
+        };
+        let language = if doc.kind == DocumentKind::Note {
+            "md"
+        } else {
+            doc.path
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("txt")
+        };
+        let wrap = doc.wrap;
+        let available = ui.available_size().max(egui::vec2(1.0, 1.0));
+        let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, width: f32| {
+            let mut job = egui_extras::syntax_highlighting::highlight(
+                ui.ctx(),
+                ui.style(),
+                &theme,
+                text.as_str(),
+                language,
+            );
+            job.wrap.max_width = if wrap { width } else { f32::INFINITY };
+            ui.fonts_mut(|fonts| fonts.layout_job(job))
+        };
+        let mut output = egui::ScrollArea::new([!wrap, true])
+            .id_salt(("document_scroll", id))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                egui::TextEdit::multiline(&mut doc.text)
+                    .id(editor_id)
+                    .code_editor()
+                    .event_filter(egui::EventFilter {
+                        tab: true,
+                        ..text_filter
+                    })
+                    .font(egui::FontId::monospace(doc.font_size))
+                    .desired_width((available.x - 8.0).max(1.0))
+                    .min_size(egui::vec2(
+                        (available.x - 8.0).max(1.0),
+                        (available.y - 8.0).max(1.0),
+                    ))
+                    .layouter(&mut layouter)
+                    .show(ui)
+            })
+            .inner;
+        *output.response = (*output.response).clone().accessible_name("文档内容");
+        if let Some(range) = search_selection {
+            output.state.cursor.set_char_range(Some(range));
+            output.state.store(ui.ctx(), editor_id);
+            output.response.request_focus();
+        }
+        if doc.initial_focus {
+            if !focus_search {
+                output.response.request_focus();
+            }
+            doc.initial_focus = false;
+        }
+        if output.response.changed() {
+            // Search offsets are bytes; resetting avoids slicing across a changed UTF-8 boundary.
+            doc.search_from = 0;
+            doc.edited();
+        }
+        if doc.save_requested || doc.discard {
+            ui.ctx().request_repaint();
+        }
+        if doc.kind == DocumentKind::Note && !doc.blocked && doc.changed_at.is_some() {
+            ui.ctx().request_repaint_after(DEBOUNCE);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dirty_note() -> Document {
+        Document {
+            path: PathBuf::from("note"),
+            kind: DocumentKind::Note,
+            text: "new".into(),
+            saved: "old".into(),
+            loaded: true,
+            error: None,
+            changed_at: Some(Instant::now()),
+            save_requested: false,
+            closing: false,
+            discard: false,
+            blocked: false,
+            initial_focus: true,
+            wrap: true,
+            font_size: 14.0,
+            search_open: false,
+            replace_open: false,
+            query: String::new(),
+            replacement: String::new(),
+            search_from: 0,
+        }
+    }
+
+    #[test]
+    fn hidden_note_saves_after_debounce() {
+        let mut editors = Editors::new();
+        let doc = dirty_note();
+        let now = doc.changed_at.unwrap() + DEBOUNCE;
+        editors.documents.insert(1, doc);
+        let mut saved = None;
+        editors.poll_with(now, &egui::Context::default(), |_, text| {
+            saved = Some(text);
+            Ok(())
+        });
+        assert_eq!(saved.as_deref(), Some("new"));
+        assert!(!editors.documents[&1].dirty());
+    }
+
+    #[test]
+    fn closing_note_flushes_before_debounce() {
+        let mut editors = Editors::new();
+        editors.documents.insert(1, dirty_note());
+        editors.request_close(1);
+        let mut saved = None;
+        let closed = editors.poll_with(Instant::now(), &egui::Context::default(), |_, text| {
+            saved = Some(text);
+            Ok(())
+        });
+        assert_eq!(saved.as_deref(), Some("new"));
+        assert_eq!(closed, vec![1]);
+        assert!(editors.is_empty());
+    }
+
+    #[test]
+    fn failed_close_retains_text_and_explicit_retry() {
+        let mut editors = Editors::new();
+        editors.documents.insert(1, dirty_note());
+        editors.request_close(1);
+        let ctx = egui::Context::default();
+        assert!(
+            editors
+                .poll_with(Instant::now(), &ctx, |_, _| Err(std::io::Error::other(
+                    "failure"
+                )))
+                .is_empty()
+        );
+        assert_eq!(editors.documents[&1].text, "new");
+        assert!(editors.take_close_cancelled());
+        editors.poll_with(Instant::now() + DEBOUNCE, &ctx, |_, _| {
+            panic!("no automatic retry")
+        });
+        editors.request_close(1);
+        assert_eq!(
+            editors.poll_with(Instant::now(), &ctx, |_, _| Ok(())),
+            vec![1]
+        );
+    }
+
+    #[test]
+    fn dirty_file_close_waits_for_decision() {
+        let mut editors = Editors::new();
+        let mut doc = dirty_note();
+        doc.kind = DocumentKind::File;
+        editors.documents.insert(1, doc);
+        editors.request_close(1);
+        assert!(
+            editors
+                .poll_with(
+                    Instant::now() + DEBOUNCE,
+                    &egui::Context::default(),
+                    |_, _| panic!("file is not a note")
+                )
+                .is_empty()
+        );
+        assert_eq!(editors.documents[&1].text, "new");
+    }
+
+    #[test]
+    fn file_save_refuses_external_changes_and_preserves_buffer() {
+        let directory = std::env::temp_dir().join(format!(
+            "filemindmap-editor-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("sample.md");
+        std::fs::write(&path, "external").unwrap();
+        let mut doc = dirty_note();
+        doc.kind = DocumentKind::File;
+        doc.path = path.clone();
+        assert!(doc.save_file().is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "external");
+        assert_eq!(doc.text, "new");
+        std::fs::write(&path, "old").unwrap();
+        doc.save_file().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}
