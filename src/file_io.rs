@@ -13,7 +13,7 @@ pub fn atomic_write_text(path: &Path, text: &str, expected: Option<&[u8]>) -> io
         Err(error) if error.kind() == io::ErrorKind::NotFound => path.to_owned(),
         Err(error) => return Err(error),
     };
-    let permissions = match fs::metadata(&target) {
+    let metadata = match fs::metadata(&target) {
         Ok(metadata) => {
             let permissions = metadata.permissions();
             if permissions.readonly() {
@@ -25,7 +25,7 @@ pub fn atomic_write_text(path: &Path, text: &str, expected: Option<&[u8]>) -> io
             // Rename alone only checks directory access. Honor the existing file's
             // write access too, without truncating it.
             OpenOptions::new().write(true).open(&target)?;
-            Some(permissions)
+            Some(metadata)
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
@@ -36,8 +36,22 @@ pub fn atomic_write_text(path: &Path, text: &str, expected: Option<&[u8]>) -> io
         .unwrap_or(Path::new("."));
     let mut staged = tempfile::NamedTempFile::new_in(parent)?;
     staged.write_all(text.as_bytes())?;
-    if let Some(permissions) = permissions {
-        staged.as_file().set_permissions(permissions)?;
+    if let Some(metadata) = metadata {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, fchown};
+
+            let staged_metadata = staged.as_file().metadata()?;
+            if staged_metadata.uid() != metadata.uid() || staged_metadata.gid() != metadata.gid() {
+                fchown(staged.as_file(), Some(metadata.uid()), Some(metadata.gid())).map_err(
+                    |error| {
+                        io::Error::new(error.kind(), format!("无法保留文件所属用户或组: {error}"))
+                    },
+                )?;
+            }
+        }
+        // Ownership changes can clear set-id bits; restore mode afterwards.
+        staged.as_file().set_permissions(metadata.permissions())?;
     }
     staged.as_file().sync_all()?;
     if let Some(expected) = expected
@@ -122,6 +136,35 @@ mod tests {
         fs::set_permissions(&target, fs::Permissions::from_mode(0o751)).unwrap();
         atomic_write_text(&link, "retry", Some("new 🦀".as_bytes())).unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), "retry");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preserves_existing_unix_ownership() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, fchown};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("shared.txt");
+        fs::write(&path, "original").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o660)).unwrap();
+        let directory_gid = fs::metadata(directory.path()).unwrap().gid();
+        let groups = std::process::Command::new("id").arg("-G").output().unwrap();
+        assert!(groups.status.success());
+        // Exercise a different inherited group when available, without needing root.
+        if let Some(group) = std::str::from_utf8(&groups.stdout)
+            .unwrap()
+            .split_ascii_whitespace()
+            .map(|group| group.parse::<u32>().unwrap())
+            .find(|group| *group != directory_gid)
+        {
+            fchown(fs::File::open(&path).unwrap(), None, Some(group)).unwrap();
+        }
+        let before = fs::metadata(&path).unwrap();
+        atomic_write_text(&path, "saved", Some(b"original")).unwrap();
+        let after = fs::metadata(&path).unwrap();
+        assert_eq!((after.uid(), after.gid()), (before.uid(), before.gid()));
+        assert_eq!(after.permissions().mode() & 0o777, 0o660);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "saved");
     }
 
     #[test]

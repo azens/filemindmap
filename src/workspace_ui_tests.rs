@@ -1,5 +1,6 @@
 //! End-to-end dock interactions against the real eframe application.
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Key, Modifiers, Pos2, Rect, vec2};
 use egui_kittest::{
@@ -511,6 +512,21 @@ fn preview_open_and_close_returns_to_readable_map_without_losing_document() {
     }
     harness.run();
     harness.key_press(Key::Space);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        harness.step();
+        if harness
+            .query_by_value(ORIGINAL.trim_end_matches('\n'))
+            .is_some()
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "preview must finish loading the actual file contents"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
     harness.run();
     harness.get_by_label("关闭预览").click();
     harness.run();
