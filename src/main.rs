@@ -383,7 +383,6 @@ struct Palette {
     selection: Color32,
     root_text: Color32,
     group_a: f32,
-    folder_a: f32,
 }
 
 fn palette(dark: bool) -> Palette {
@@ -399,8 +398,7 @@ fn palette(dark: bool) -> Palette {
             badge_text: Color32::from_rgb(186, 196, 214),
             selection: Color32::from_rgb(250, 252, 255),
             root_text: Color32::WHITE,
-            group_a: 0.10,
-            folder_a: 0.16,
+            group_a: 0.06,
         }
     } else {
         Palette {
@@ -414,8 +412,7 @@ fn palette(dark: bool) -> Palette {
             badge_text: Color32::from_rgb(66, 76, 96),
             selection: Color32::from_rgb(46, 62, 100),
             root_text: Color32::WHITE,
-            group_a: 0.07,
-            folder_a: 0.10,
+            group_a: 0.05,
         }
     }
 }
@@ -1180,35 +1177,20 @@ impl eframe::App for App {
 
                 self.hover = response.hover_pos().and_then(|p| self.hit(canvas, p));
 
+                // 右键：一次性决定位置与目标。放在 secondary_clicked 里，
+                // 否则每帧都会拿 interact_pointer_pos 重建一次菜单，左键也会弹。
                 if response.secondary_clicked() {
-                    self.menu_node = response
-                        .interact_pointer_pos()
-                        .and_then(|pp| self.hit(canvas, pp));
-                    if self.menu_node.is_none() {
-                        self.menu = None;
-                    }
-                }
-
-                // 右键：记录位置与目标，菜单由自绘组件渲染
-                if let Some(target) =
-                    self.menu_node
-                        .and_then(|i| self.graph.nodes.get(i))
-                        .map(|n| {
-                            (
-                                n.label.clone(),
-                                n.path.clone(),
-                                n.is_dir,
-                                self.notes.has(&n.path),
-                            )
+                    let pos = response.interact_pointer_pos();
+                    let idx = pos.and_then(|pp| self.hit(canvas, pp));
+                    self.menu_node = idx;
+                    self.menu = idx.and_then(|i| {
+                        self.graph.nodes.get(i).map(|n| CtxMenu {
+                            pos: pos.unwrap_or_default(),
+                            target: Some(n.path.clone()),
+                            is_dir: n.is_dir,
+                            has_note: self.notes.has(&n.path),
+                            title: n.label.clone(),
                         })
-                    && let Some(pp) = response.interact_pointer_pos()
-                {
-                    self.menu = Some(CtxMenu {
-                        pos: pp,
-                        target: Some(target.1.clone()),
-                        is_dir: target.2,
-                        has_note: target.3,
-                        title: target.0,
                     });
                 }
 
@@ -1353,19 +1335,19 @@ impl App {
                         .and_then(|x| x.file_name())
                         .map(|s| s.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    ui.label(egui::RichText::new(title).strong().size(12.0).color(p.text));
+                    ui.label(
+                        egui::RichText::new(truncate(&title, 34))
+                            .strong()
+                            .size(12.5)
+                            .color(p.text),
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("✕").clicked() {
-                            close = true;
-                        }
-                        ui.label(egui::RichText::new("空格关闭").size(9.5).color(p.meta));
-                        if let Some(x) = &self.preview.path
-                            && ui
-                                .small_button("⤢")
-                                .on_hover_text("用系统预览打开（⌘Y）")
-                                .clicked()
+                        if ui
+                            .small_button(egui::RichText::new("×").size(14.0))
+                            .on_hover_text("关闭（空格 / Esc）· 系统预览 ⌘Y")
+                            .clicked()
                         {
-                            open_quicklook(x);
+                            close = true;
                         }
                     });
                 });
@@ -1478,12 +1460,12 @@ impl App {
                 let a = self.w2s(canvas, pos2(p.rect.max.x, p.rect.center().y));
                 let b = self.w2s(canvas, pos2(n.rect.min.x, n.rect.center().y));
                 let control = ((b.x - a.x) * 0.5).max(14.0 * z);
-                let color = mix(pal.canvas, branch_color(n.branch), 0.55);
+                let color = mix(pal.canvas, branch_color(n.branch), 0.32);
                 painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
                     [a, pos2(a.x + control, a.y), pos2(b.x - control, b.y), b],
                     false,
                     Color32::TRANSPARENT,
-                    Stroke::new((1.4 * z).max(0.6), color),
+                    Stroke::new((1.15 * z).max(0.6), color),
                 ));
             }
         }
@@ -1499,14 +1481,21 @@ impl App {
             let selected = self.selected.as_deref() == Some(n.path.as_path());
             let hovered = self.hover == Some(i);
 
+            let root_color = Color32::from_rgb(94, 108, 214);
+            let branch = if n.depth == 0 { root_color } else { branch };
+
             let fill = if n.depth == 0 {
-                branch
+                root_color
             } else if n.is_dir {
-                mix(
-                    pal.node_fill,
-                    branch,
-                    pal.folder_a + if hovered { 0.06 } else { 0.0 },
-                )
+                // 卡片统一中性底色，分支色只留在色条/图标/连线上；
+                // 展开的分支给一点底色，用来说明「这一支是活的」。
+                let a = if n.expanded { 0.14 } else { 0.0 };
+                let base = mix(pal.node_fill, branch, a);
+                if hovered {
+                    mix(base, branch, 0.08)
+                } else {
+                    base
+                }
             } else if hovered {
                 mix(pal.node_fill, Color32::from_rgb(96, 110, 140), 0.06)
             } else {
@@ -1519,7 +1508,11 @@ impl App {
             } else if n.depth == 0 {
                 mix(branch, Color32::WHITE, 0.35)
             } else if n.is_dir {
-                mix(pal.canvas, branch, 0.45)
+                if n.expanded {
+                    mix(pal.canvas, branch, 0.42)
+                } else {
+                    pal.stroke
+                }
             } else {
                 pal.stroke
             };
@@ -1555,7 +1548,11 @@ impl App {
                         vec2(px(2.5).max(1.0), rect.height() - px(9.0)),
                     ),
                     px(1.2),
-                    branch,
+                    if z > 0.6 {
+                        branch
+                    } else {
+                        branch.gamma_multiply(0.8)
+                    },
                 );
             }
 

@@ -289,10 +289,7 @@ fn quicklook(path: &Path) -> Result<Data, String> {
 
 fn binary_note(path: &Path, size: u64) -> String {
     format!(
-        "{}\n\n{}\n{}\n\n二进制文件，不做内容预览。\n双击可用系统程序打开。",
-        path.file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default(),
+        "{}\n{}\n\n二进制文件，不做内容预览。\n双击可用系统程序打开。",
         crate::tree::human_size(size),
         path.display()
     )
@@ -300,10 +297,7 @@ fn binary_note(path: &Path, size: u64) -> String {
 
 fn describe(path: &Path, size: u64) -> String {
     format!(
-        "{}\n\n{}\n{}\n\n此类型没有可用预览。",
-        path.file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default(),
+        "{}\n{}\n\n此类型没有可用预览。",
         crate::tree::human_size(size),
         path.display()
     )
@@ -325,10 +319,7 @@ fn dir_summary(path: &Path) -> String {
         }
     }
     format!(
-        "{}\n\n目录 · {dirs} 个子文件夹 · {files} 个文件\n直接内容合计 {}",
-        path.file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default(),
+        "目录 · {dirs} 个子文件夹 · {files} 个文件\n直接内容合计 {}",
         crate::tree::human_size(bytes)
     )
 }

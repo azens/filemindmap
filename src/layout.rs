@@ -33,20 +33,32 @@ pub const GROUP_CORNER: f32 = 10.0;
 pub const BADGE_H: f32 = 12.5;
 pub const BADGE_SIZE: f32 = 10.0;
 
-/// 一级分支配色，子项继承祖先的颜色。
-pub const PALETTE: [egui::Color32; 8] = [
-    egui::Color32::from_rgb(96, 150, 255),
-    egui::Color32::from_rgb(72, 198, 150),
-    egui::Color32::from_rgb(228, 180, 78),
-    egui::Color32::from_rgb(186, 122, 234),
-    egui::Color32::from_rgb(80, 196, 226),
-    egui::Color32::from_rgb(240, 138, 110),
-    egui::Color32::from_rgb(164, 190, 100),
-    egui::Color32::from_rgb(214, 128, 178),
-];
-
+/// 一级分支的颜色：按黄金角推进色相，相邻分支色差明显且不重复。
+///
+/// 原来是从 8 色调色板里取模，一个目录有 40 多个子项时会循环五遍，
+/// 相同颜色挨在一起反而看不出分组，整屏也像打翻的调色盘。
 pub fn branch_color(branch: usize) -> egui::Color32 {
-    PALETTE[branch % PALETTE.len()]
+    let hue = (branch as f32 * 137.508) % 360.0;
+    hsl(hue, 0.58, 0.60)
+}
+
+fn hsl(h: f32, s: f32, l: f32) -> egui::Color32 {
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = l - c * 0.5;
+    let (r, g, b) = match (h as u32) / 60 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    egui::Color32::from_rgb(
+        ((r + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((g + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((b + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+    )
 }
 
 pub struct Placed {
