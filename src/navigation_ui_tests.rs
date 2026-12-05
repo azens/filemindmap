@@ -17,6 +17,13 @@ pub(super) fn fixture() -> (TempDir, Harness<'static, App>) {
 }
 
 fn fixture_with_files(setup: impl FnOnce(&std::path::Path)) -> (TempDir, Harness<'static, App>) {
+    fixture_with_picker(setup, crate::quick_open::QuickOpen::default())
+}
+
+pub(super) fn fixture_with_picker(
+    setup: impl FnOnce(&std::path::Path),
+    picker: crate::quick_open::QuickOpen,
+) -> (TempDir, Harness<'static, App>) {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("workspace");
     std::fs::create_dir(&root).unwrap();
@@ -27,6 +34,7 @@ fn fixture_with_files(setup: impl FnOnce(&std::path::Path)) -> (TempDir, Harness
         .with_context_setup(crate::fonts::install)
         .build_eframe(move |_| {
             let mut app = App::new(root.clone());
+            app.quick_open = picker;
             app.notes = Notes::from_file(notes_file);
             app.watch_on = false;
             app.watcher = None;

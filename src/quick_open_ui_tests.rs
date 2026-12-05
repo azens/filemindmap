@@ -1,7 +1,242 @@
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
 use eframe::egui::{self, Key, Modifiers};
 use egui_kittest::kittest::Queryable;
 
-use crate::navigation_ui_tests::{TARGET, fixture, has_document, wait_until};
+use crate::file_search::{FileLookup, FileMatch, SearchSnapshot, SearchUpdate};
+use crate::navigation_ui_tests::{TARGET, fixture, fixture_with_picker, has_document, wait_until};
+use crate::quick_open::QuickOpen;
+use crate::tree::{self, ScanOpts};
+
+#[derive(Default)]
+struct Delivery {
+    updates: VecDeque<SearchUpdate>,
+    reveal: Option<SearchUpdate>,
+}
+
+#[derive(Clone, Default)]
+struct LookupControl(Rc<RefCell<Delivery>>);
+
+impl LookupControl {
+    fn picker(&self) -> QuickOpen {
+        let control = self.clone();
+        QuickOpen::with_lookup_factory(move |root, opts, _| {
+            Ok(Box::new(ControlledLookup {
+                root,
+                opts,
+                control: control.clone(),
+            }))
+        })
+    }
+
+    fn snapshot(&self, root: &Path, names: &[&str]) {
+        self.0
+            .borrow_mut()
+            .updates
+            .push_back(SearchUpdate::Snapshot(SearchSnapshot {
+                matches: names
+                    .iter()
+                    .map(|name| FileMatch {
+                        path: root.join(name),
+                        relative_path: (*name).to_owned(),
+                    })
+                    .collect(),
+                matched: names.len(),
+                indexed: names.len(),
+                complete: false,
+                skipped: 0,
+            }));
+    }
+
+    fn release_reveal(&self) {
+        let mut delivery = self.0.borrow_mut();
+        let reveal = delivery.reveal.take().expect("UI requested a reveal");
+        delivery.updates.push_back(reveal);
+    }
+}
+
+struct ControlledLookup {
+    root: PathBuf,
+    opts: ScanOpts,
+    control: LookupControl,
+}
+
+impl FileLookup for ControlledLookup {
+    fn query(&mut self, _: &str) -> Result<(), String> {
+        // Like FileSearch, a replacement query invalidates pending delivery.
+        let mut delivery = self.control.0.borrow_mut();
+        delivery.updates.clear();
+        delivery.reveal = None;
+        Ok(())
+    }
+
+    fn reveal(&mut self, path: PathBuf) -> Result<(), String> {
+        let plan = tree::prepare_reveal(&self.root, &path, self.opts, || false);
+        self.control.0.borrow_mut().reveal = Some(SearchUpdate::Opened(plan));
+        Ok(())
+    }
+
+    fn poll(&mut self) -> Option<SearchUpdate> {
+        self.control.0.borrow_mut().updates.pop_front()
+    }
+}
+
+fn ordering_fixture(
+    control: &LookupControl,
+) -> (
+    tempfile::TempDir,
+    egui_kittest::Harness<'static, crate::App>,
+) {
+    fixture_with_picker(
+        |root| {
+            for name in ["A", "B", "C"] {
+                std::fs::write(root.join(format!("{name}.md")), format!("# {name}\n")).unwrap();
+            }
+        },
+        control.picker(),
+    )
+}
+
+#[test]
+fn explicit_selection_survives_a_streaming_result_insert() {
+    let _render_guard = crate::ui_test_support::rendering_guard();
+    let control = LookupControl::default();
+    let (directory, mut harness) = ordering_fixture(&control);
+    let root = directory.path().join("workspace");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::P);
+    harness.step();
+    control.snapshot(&root, &["B.md", "C.md"]);
+    harness.step();
+    harness.get_by_role_and_label(egui::Role::Button, "C.md");
+    harness.key_press(Key::ArrowDown);
+    harness.step();
+    control.snapshot(&root, &["A.md", "B.md", "C.md"]);
+    harness.step();
+    harness.get_by_role_and_label(egui::Role::Button, "A.md");
+    harness.key_press(Key::Enter);
+    harness.step();
+    control.release_reveal();
+    harness.step();
+    harness.step();
+    assert!(
+        has_document(&harness, "# C\n"),
+        "Enter must open the explicitly selected C, not B"
+    );
+    assert!(harness.query_by_label("搜索工作区文件").is_none());
+    assert_eq!(std::fs::read_to_string(root.join("C.md")).unwrap(), "# C\n");
+}
+
+#[test]
+fn current_frame_query_replacement_supersedes_a_ready_open() {
+    let _render_guard = crate::ui_test_support::rendering_guard();
+    let control = LookupControl::default();
+    let (directory, mut harness) = ordering_fixture(&control);
+    let root = directory.path().join("workspace");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::P);
+    harness.step();
+    control.snapshot(&root, &["A.md"]);
+    harness.step();
+    harness.key_press(Key::Enter);
+    harness.step();
+    harness.get_by_label("正在打开…");
+
+    harness.event(egui::Event::Text("B".to_owned()));
+    control.release_reveal();
+    harness.step();
+    assert!(
+        harness
+            .query(
+                egui_kittest::kittest::By::new()
+                    .label("搜索工作区文件")
+                    .value("B")
+            )
+            .is_some(),
+        "the current-frame replacement query must beat A's ready success"
+    );
+    assert!(!has_document(&harness, "# A\n"));
+    control.snapshot(&root, &["B.md"]);
+    harness.step();
+    harness.get_by_role_and_label(egui::Role::Button, "B.md");
+    harness.key_press(Key::Enter);
+    harness.step();
+    control.release_reveal();
+    harness.step();
+    harness.step();
+    assert!(has_document(&harness, "# B\n"));
+    assert!(harness.query_by_label("搜索工作区文件").is_none());
+    assert_eq!(std::fs::read_to_string(root.join("A.md")).unwrap(), "# A\n");
+    assert_eq!(std::fs::read_to_string(root.join("B.md")).unwrap(), "# B\n");
+}
+
+#[test]
+fn disappearing_explicit_selection_requires_visible_reselection() {
+    let _render_guard = crate::ui_test_support::rendering_guard();
+    let control = LookupControl::default();
+    let (directory, mut harness) = ordering_fixture(&control);
+    let root = directory.path().join("workspace");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::P);
+    harness.step();
+    control.snapshot(&root, &["B.md", "C.md"]);
+    harness.step();
+    harness.key_press(Key::ArrowDown);
+    harness.step();
+    control.snapshot(&root, &["A.md", "B.md"]);
+    harness.step();
+    harness.key_press(Key::Enter);
+    harness.step();
+    assert!(harness.query_by_label("搜索工作区文件").is_some());
+    assert!(harness.query_by_label("文档内容").is_none());
+    assert!(harness.query_by_label("正在打开…").is_none());
+    assert!(
+        harness
+            .query_by_label("所选文件已不在结果中，请重新选择")
+            .is_some(),
+        "a disappeared explicit selection needs visible reselection feedback"
+    );
+
+    harness.key_press(Key::ArrowDown);
+    harness.step();
+    assert!(
+        harness
+            .query_by_label("所选文件已不在结果中，请重新选择")
+            .is_none()
+    );
+    harness.key_press(Key::Enter);
+    harness.step();
+    control.release_reveal();
+    harness.step();
+    harness.step();
+    assert!(has_document(&harness, "# A\n"));
+    assert!(harness.query_by_label("搜索工作区文件").is_none());
+    assert_eq!(std::fs::read_to_string(root.join("A.md")).unwrap(), "# A\n");
+}
+
+#[test]
+fn untouched_selection_follows_the_best_streaming_result() {
+    let _render_guard = crate::ui_test_support::rendering_guard();
+    let control = LookupControl::default();
+    let (directory, mut harness) = ordering_fixture(&control);
+    let root = directory.path().join("workspace");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::P);
+    harness.step();
+    control.snapshot(&root, &["B.md", "C.md"]);
+    harness.step();
+    harness.get_by_role_and_label(egui::Role::Button, "B.md");
+    control.snapshot(&root, &["A.md", "B.md", "C.md"]);
+    harness.step();
+    harness.get_by_role_and_label(egui::Role::Button, "A.md");
+    harness.key_press(Key::Enter);
+    harness.step();
+    control.release_reveal();
+    harness.step();
+    harness.step();
+    assert!(has_document(&harness, "# A\n"));
+    assert!(harness.query_by_label("搜索工作区文件").is_none());
+    assert_eq!(std::fs::read_to_string(root.join("A.md")).unwrap(), "# A\n");
+}
 
 #[test]
 fn toolbar_picker_arrow_down_opens_the_second_real_file() {

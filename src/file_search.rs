@@ -32,6 +32,16 @@ pub enum SearchUpdate {
     Failed(String),
 }
 
+/// Lookup updates obey latest-request-wins semantics, including pending reveals.
+pub trait FileLookup {
+    /// Replace the query and invalidate obsolete query/reveal updates.
+    fn query(&mut self, text: &str) -> Result<(), String>;
+    /// Request a reveal, superseding earlier requests.
+    fn reveal(&mut self, path: PathBuf) -> Result<(), String>;
+    /// Return a current-request update without waiting for background work.
+    fn poll(&mut self) -> Option<SearchUpdate>;
+}
+
 enum Action {
     Query,
     Reveal(PathBuf),
@@ -106,14 +116,6 @@ impl FileSearch {
         })
     }
 
-    pub fn query(&mut self, text: &str) -> Result<(), String> {
-        self.request(Action::Query, Some(text))
-    }
-
-    pub fn reveal(&mut self, path: PathBuf) -> Result<(), String> {
-        self.request(Action::Reveal(path), None)
-    }
-
     fn request(&mut self, action: Action, text: Option<&str>) -> Result<(), String> {
         let mut mailbox = self.shared.mailbox.lock().unwrap();
         if !self.shared.alive.load(Ordering::Acquire) {
@@ -130,8 +132,18 @@ impl FileSearch {
         self.shared.wake.notify_one();
         Ok(())
     }
+}
 
-    pub fn poll(&mut self) -> Option<SearchUpdate> {
+impl FileLookup for FileSearch {
+    fn query(&mut self, text: &str) -> Result<(), String> {
+        self.request(Action::Query, Some(text))
+    }
+
+    fn reveal(&mut self, path: PathBuf) -> Result<(), String> {
+        self.request(Action::Reveal(path), None)
+    }
+
+    fn poll(&mut self) -> Option<SearchUpdate> {
         let mut mailbox = self.shared.mailbox.lock().unwrap();
         let generation = self.shared.generation.load(Ordering::Relaxed);
         if let Some((snapshot_generation, snapshot)) = mailbox.snapshot.take()

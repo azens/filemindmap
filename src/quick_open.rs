@@ -1,27 +1,44 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
-use crate::file_search::{FileSearch, SearchSnapshot, SearchUpdate};
+use crate::file_search::{FileLookup, FileSearch, SearchSnapshot, SearchUpdate};
 use crate::tree::{RevealPlan, ScanOpts};
 
-#[derive(Default)]
+type LookupFactory =
+    dyn FnMut(PathBuf, ScanOpts, egui::Context) -> Result<Box<dyn FileLookup>, String>;
+
 pub struct QuickOpen {
     session: Option<Session>,
     restore_focus: Option<egui::Id>,
+    lookup_factory: Box<LookupFactory>,
 }
 
 struct Session {
-    search: Option<FileSearch>,
+    search: Option<Box<dyn FileLookup>>,
     query: String,
     snapshot: Option<SearchSnapshot>,
     error: Option<String>,
     opening: bool,
     focus_query: bool,
-    selected: usize,
+    selected: Selection,
     context: egui::Context,
     previous_focus: Option<egui::Id>,
     composing: bool,
+}
+
+enum Selection {
+    Best,
+    Explicit(PathBuf),
+}
+
+impl Selection {
+    fn index(&self, snapshot: &SearchSnapshot) -> Option<usize> {
+        match self {
+            Self::Best => (!snapshot.matches.is_empty()).then_some(0),
+            Self::Explicit(path) => snapshot.matches.iter().position(|file| file.path == *path),
+        }
+    }
 }
 
 fn modal_id() -> egui::Id {
@@ -32,11 +49,30 @@ fn query_id() -> egui::Id {
     egui::Id::unique("workspace_quick_open_query")
 }
 
+impl Default for QuickOpen {
+    fn default() -> Self {
+        Self::with_lookup_factory(|root, opts, ctx| {
+            FileSearch::start(root, opts, ctx).map(|search| Box::new(search) as Box<dyn FileLookup>)
+        })
+    }
+}
+
 impl QuickOpen {
+    pub fn with_lookup_factory(
+        factory: impl FnMut(PathBuf, ScanOpts, egui::Context) -> Result<Box<dyn FileLookup>, String>
+        + 'static,
+    ) -> Self {
+        Self {
+            session: None,
+            restore_focus: None,
+            lookup_factory: Box::new(factory),
+        }
+    }
+
     pub fn open(&mut self, ctx: &egui::Context, root: &Path, opts: ScanOpts) {
         self.cancel();
         self.restore_focus = None;
-        let (search, error) = match FileSearch::start(root.to_path_buf(), opts, ctx.clone()) {
+        let (search, error) = match (self.lookup_factory)(root.to_path_buf(), opts, ctx.clone()) {
             Ok(search) => (Some(search), None),
             Err(error) => (None, Some(error)),
         };
@@ -47,7 +83,7 @@ impl QuickOpen {
             error,
             opening: false,
             focus_query: true,
-            selected: 0,
+            selected: Selection::Best,
             context: ctx.clone(),
             previous_focus: ctx.memory(|memory| memory.focused()),
             composing: false,
@@ -138,17 +174,14 @@ impl QuickOpen {
             }
         }
         let session = self.session.as_mut()?;
-        while let Some(update) = session.search.as_mut().and_then(FileSearch::poll) {
+        let mut opened = None;
+        while let Some(update) = session.search.as_mut().and_then(|search| search.poll()) {
             match update {
                 SearchUpdate::Snapshot(snapshot) => {
-                    session.selected = session
-                        .selected
-                        .min(snapshot.matches.len().saturating_sub(1));
                     session.snapshot = Some(snapshot);
                 }
                 SearchUpdate::Opened(Ok(plan)) => {
-                    self.session = None;
-                    return Some(plan);
+                    opened = Some(plan);
                 }
                 SearchUpdate::Opened(Err(error)) => {
                     session.opening = false;
@@ -177,11 +210,14 @@ impl QuickOpen {
                 let up = ui.input_mut(|input| {
                     input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)
                 });
-                if down {
-                    session.selected = (session.selected + 1).min(snapshot.matches.len() - 1);
-                }
-                if up {
-                    session.selected = session.selected.saturating_sub(1);
+                if down || up {
+                    let selected = session.selected.index(snapshot);
+                    let index = if down {
+                        selected.map_or(0, |index| (index + 1).min(snapshot.matches.len() - 1))
+                    } else {
+                        selected.map_or(snapshot.matches.len() - 1, |index| index.saturating_sub(1))
+                    };
+                    session.selected = Selection::Explicit(snapshot.matches[index].path.clone());
                 }
             }
             let label = ui.label("搜索工作区文件");
@@ -204,10 +240,11 @@ impl QuickOpen {
                 session.focus_query = false;
             }
             if query.changed() {
+                opened = None;
                 session.snapshot = None;
                 session.error = None;
                 session.opening = false;
-                session.selected = 0;
+                session.selected = Selection::Best;
                 if let Some(search) = session.search.as_mut()
                     && let Err(error) = search.query(&session.query)
                 {
@@ -219,6 +256,13 @@ impl QuickOpen {
             if session.opening {
                 ui.label("正在打开…");
             } else if let Some(snapshot) = &session.snapshot {
+                let selected = session.selected.index(snapshot);
+                if matches!(session.selected, Selection::Explicit(_)) && selected.is_none() {
+                    ui.colored_label(
+                        ui.visuals().error_fg_color,
+                        "所选文件已不在结果中，请重新选择",
+                    );
+                }
                 if snapshot.complete {
                     ui.label(format!(
                         "{} 个匹配 · 已索引 {} 个文件",
@@ -242,10 +286,10 @@ impl QuickOpen {
                         for (index, file) in snapshot.matches.iter().enumerate() {
                             let response = ui.add(
                                 egui::Button::new(&file.relative_path)
-                                    .selected(index == session.selected)
+                                    .selected(Some(index) == selected)
                                     .wrap(),
                             );
-                            if index == session.selected {
+                            if Some(index) == selected {
                                 response.scroll_to_me(Some(egui::Align::Center));
                             }
                             if response.clicked() {
@@ -253,7 +297,8 @@ impl QuickOpen {
                             }
                         }
                     });
-                if enter && let Some(file) = snapshot.matches.get(session.selected) {
+                if enter && let Some(file) = selected.and_then(|index| snapshot.matches.get(index))
+                {
                     activate = Some(file.path.clone());
                 }
             } else if session.error.is_none() {
@@ -266,6 +311,10 @@ impl QuickOpen {
         });
         if close || modal.backdrop_response.clicked() || modal.response.should_close() {
             self.cancel();
+        } else if let Some(plan) = opened {
+            self.session = None;
+            ctx.request_repaint();
+            return Some(plan);
         } else if let Some(path) = activate
             && let Some(search) = session.search.as_mut()
         {
