@@ -87,6 +87,106 @@ pub struct Scanner {
     next_id: usize,
 }
 
+#[derive(Debug)]
+struct Child {
+    name: String,
+    path: PathBuf,
+    is_dir: bool,
+    is_file: bool,
+    size: u64,
+    modified: Option<SystemTime>,
+    has_content: bool,
+}
+
+impl Child {
+    fn from_metadata(path: PathBuf, metadata: &fs::Metadata, has_content: bool) -> Self {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        Self {
+            name,
+            path,
+            is_dir: metadata.is_dir(),
+            is_file: metadata.is_file(),
+            size: metadata.len(),
+            modified: metadata.modified().ok(),
+            has_content,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct DirectorySnapshot {
+    path: PathBuf,
+    children: Vec<Child>,
+    omitted: usize,
+}
+
+/// A filesystem target prepared off the UI thread.
+#[derive(Debug)]
+pub struct RevealPlan {
+    root: PathBuf,
+    target: PathBuf,
+    directories: Vec<DirectorySnapshot>,
+}
+
+impl RevealPlan {
+    pub fn path(&self) -> &Path {
+        &self.target
+    }
+}
+
+pub fn prepare_reveal(
+    root: &Path,
+    target: &Path,
+    opts: ScanOpts,
+    cancelled: impl Fn() -> bool,
+) -> Result<RevealPlan, String> {
+    let relative = target
+        .strip_prefix(root)
+        .map_err(|_| String::from("文件不在当前工作区内"))?;
+    if relative.as_os_str().is_empty()
+        || relative
+            .components()
+            .any(|part| !matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err(String::from("请选择工作区内的普通文件"));
+    }
+    let mut current = root.to_path_buf();
+    let mut directories = Vec::new();
+    let mut parts = relative.components().peekable();
+    while let Some(part) = parts.next() {
+        if !opts.show_hidden && part.as_os_str().to_string_lossy().starts_with('.') {
+            return Err(String::from("隐藏文件不在当前扫描范围内"));
+        }
+        let next = current.join(part.as_os_str());
+        let (children, omitted) = scan_children(&current, opts, Some(target), &cancelled)?;
+        let child = children
+            .iter()
+            .find(|child| child.path == next)
+            .ok_or_else(|| format!("{} 已不存在或不在当前扫描范围内", next.display()))?;
+        if parts.peek().is_none() {
+            if !child.is_file {
+                return Err(String::from("该路径已不是普通文件"));
+            }
+        } else if !child.is_dir {
+            return Err(String::from("路径中的目录已不存在"));
+        }
+        directories.push(DirectorySnapshot {
+            path: current,
+            children,
+            omitted,
+        });
+        current = next;
+    }
+    Ok(RevealPlan {
+        root: root.to_path_buf(),
+        target: target.to_path_buf(),
+        directories,
+    })
+}
+
 impl Scanner {
     pub fn new(opts: ScanOpts) -> Self {
         Self { opts, next_id: 0 }
@@ -96,12 +196,24 @@ impl Scanner {
         self.opts = opts;
     }
 
+    pub fn apply_reveal(&mut self, root: &mut Node, plan: RevealPlan) -> Result<PathBuf, String> {
+        if root.path != plan.root {
+            return Err(format!("工作区已切换，未定位 {}", plan.path().display()));
+        }
+        for snapshot in plan.directories {
+            let parent = find_mut(root, &snapshot.path)
+                .expect("reveal snapshots build parents before descendants");
+            self.install_children(parent, snapshot.children, snapshot.omitted);
+        }
+        Ok(plan.target)
+    }
+
     pub fn load_root(&mut self, root: &Path) -> Result<Node, String> {
         let meta = fs::metadata(root).map_err(|e| format!("{}: {e}", root.display()))?;
         if !meta.is_dir() {
             return Err(format!("{} 不是目录", root.display()));
         }
-        let mut node = self.make(root, true, meta.len(), meta.modified().ok());
+        let mut node = self.make(Child::from_metadata(root.to_path_buf(), &meta, false));
         let depth = self.opts.initial_depth;
         if depth > 1 {
             self.expand(&mut node, depth - 1);
@@ -128,116 +240,131 @@ impl Scanner {
             }
             return;
         }
-        let (mut kids, omitted) = self.read_children(&node.path);
-        node.omitted = omitted;
+        let (children, omitted) =
+            scan_children(&node.path, self.opts, None, || false).unwrap_or_default();
+        self.install_children(node, children, omitted);
         if levels > 1 {
-            for c in kids.iter_mut() {
-                if c.is_dir {
-                    self.expand(c, levels - 1);
+            for child in node.children.as_mut().expect("children initialized") {
+                if child.is_dir {
+                    self.expand(child, levels - 1);
                 }
             }
         }
-        node.children = Some(kids);
     }
 
     /// 强制重读某一层（文件系统变更后调用），保留子树里已加载过的内容。
-    pub fn rescan(&mut self, node: &mut Node) {
+    pub fn rescan(&mut self, node: &mut Node, selected: Option<&Path>) {
         if !node.is_dir || node.children.is_none() {
             return;
         }
-        let mut cached: std::collections::HashMap<PathBuf, Vec<Node>> =
-            std::collections::HashMap::new();
-        if let Some(old) = node.children.take() {
-            for c in old {
-                if let Some(k) = c.children {
-                    cached.insert(c.path.clone(), k);
-                }
-            }
-        }
-        let (mut kids, omitted) = self.read_children(&node.path);
-        for c in kids.iter_mut() {
-            if c.is_dir
-                && let Some(k) = cached.get(&c.path)
-            {
-                c.children = Some(k.clone());
-            }
-        }
-        node.omitted = omitted;
-        node.children = Some(kids);
+        let (children, omitted) =
+            scan_children(&node.path, self.opts, selected, || false).unwrap_or_default();
+        self.install_children(node, children, omitted);
     }
 
-    fn read_children(&mut self, dir: &Path) -> (Vec<Node>, usize) {
-        let Ok(read) = fs::read_dir(dir) else {
-            return (Vec::new(), 0);
-        };
-
-        let mut entries: Vec<(bool, String, PathBuf, u64, Option<SystemTime>, bool)> = Vec::new();
-        for entry in read.flatten() {
-            let path = entry.path();
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !self.opts.show_hidden && name.starts_with('.') {
-                continue;
-            }
-            let Ok(ft) = entry.file_type() else { continue };
-            if ft.is_symlink() {
-                continue;
-            }
-            let Ok(md) = entry.metadata() else { continue };
-            let is_dir = md.is_dir();
-            let has_content = if is_dir {
-                dir_has_content(&path)
-            } else {
-                false
-            };
-            entries.push((
-                is_dir,
-                name,
-                path,
-                md.len(),
-                md.modified().ok(),
-                has_content,
-            ));
-        }
-
-        entries.sort_by(|a, b| {
-            b.0.cmp(&a.0)
-                .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
-        });
-
-        let total = entries.len();
-        let out: Vec<Node> = entries
+    fn install_children(&mut self, node: &mut Node, children: Vec<Child>, omitted: usize) {
+        let mut cached: std::collections::HashMap<_, _> = node
+            .children
+            .take()
+            .unwrap_or_default()
             .into_iter()
-            .take(self.opts.max_children)
-            .map(|(is_dir, name, path, size, modified, has_content)| {
-                let mut n = self.make(&path, is_dir, size, modified);
-                n.name = name;
-                n.has_content = has_content;
-                n
-            })
+            .map(|child| (child.path.clone(), child))
             .collect();
-        let omitted = total.saturating_sub(out.len());
-        (out, omitted)
+        node.children = Some(
+            children
+                .into_iter()
+                .map(|entry| {
+                    let Some(mut child) = cached.remove(&entry.path) else {
+                        return self.make(entry);
+                    };
+                    if child.is_dir != entry.is_dir {
+                        child.children = None;
+                        child.omitted = 0;
+                    }
+                    child.name = entry.name;
+                    child.is_dir = entry.is_dir;
+                    child.size = entry.size;
+                    child.modified = entry.modified;
+                    child.has_content = entry.has_content;
+                    child
+                })
+                .collect(),
+        );
+        node.omitted = omitted;
     }
 
-    fn make(&mut self, path: &Path, is_dir: bool, size: u64, modified: Option<SystemTime>) -> Node {
+    fn make(&mut self, entry: Child) -> Node {
         let id = self.next_id;
         self.next_id += 1;
-        let name = path
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| path.display().to_string());
         Node {
             id,
-            name,
-            path: path.to_path_buf(),
-            is_dir,
-            size,
-            modified,
+            name: entry.name,
+            path: entry.path,
+            is_dir: entry.is_dir,
+            size: entry.size,
+            modified: entry.modified,
             children: None,
             omitted: 0,
-            has_content: false,
+            has_content: entry.has_content,
         }
     }
+}
+
+fn scan_children(
+    dir: &Path,
+    opts: ScanOpts,
+    selected: Option<&Path>,
+    cancelled: impl Fn() -> bool,
+) -> Result<(Vec<Child>, usize), String> {
+    if cancelled() {
+        return Err(String::from("定位已取消"));
+    }
+    let read = fs::read_dir(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let mut children = Vec::new();
+    for entry in read.flatten() {
+        if cancelled() {
+            return Err(String::from("定位已取消"));
+        }
+        let path = entry.path();
+        if !opts.show_hidden
+            && path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+        {
+            continue;
+        }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if metadata.file_type().is_symlink() {
+            continue;
+        }
+        let has_content = metadata.is_dir() && dir_has_content(&path);
+        children.push(Child::from_metadata(path, &metadata, has_content));
+    }
+    if cancelled() {
+        return Err(String::from("定位已取消"));
+    }
+    children.sort_by_cached_key(|child| (!child.is_dir, child.name.to_lowercase()));
+    let total = children.len();
+    let shown = total.min(opts.max_children);
+    if shown > 0
+        && let Some(selected) = selected
+        && let Some(index) = children
+            .iter()
+            .position(|child| selected.starts_with(&child.path))
+        && index >= shown
+    {
+        children.swap(shown - 1, index);
+    }
+    children.truncate(shown);
+    Ok((children, total - shown))
 }
 
 fn dir_has_content(dir: &Path) -> bool {
@@ -380,7 +507,7 @@ mod tests {
         let mut sc = Scanner::new(opts(3));
         let mut root = sc.load_root(&base).unwrap();
         let before = root.children.as_ref().unwrap().len();
-        sc.rescan(&mut root);
+        sc.rescan(&mut root, None);
         assert_eq!(root.children.as_ref().unwrap().len(), before);
         // 已加载的 a 子树应在重扫后保留
         let a = root

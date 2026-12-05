@@ -7,16 +7,22 @@
 
 mod editor;
 mod file_io;
+mod file_search;
 mod fonts;
 mod layout;
 mod notes;
 mod preview;
+mod quick_open;
 mod tree;
 mod watcher;
 mod workspace;
 
 #[cfg(test)]
 mod editor_ui_tests;
+#[cfg(test)]
+mod navigation_ui_tests;
+#[cfg(test)]
+mod quick_open_ui_tests;
 #[cfg(test)]
 mod ui_test_support;
 #[cfg(test)]
@@ -405,6 +411,7 @@ struct App {
     zoom: f32,
     pan: Vec2,
     request_fit: bool,
+    pending_map_target: Option<PathBuf>,
     frames: u32,
     hover: Option<usize>,
     last_canvas: Option<Rect>,
@@ -416,6 +423,7 @@ struct App {
     watcher: Option<DirWatcher>,
     watch_on: bool,
     editors: editor::Editors,
+    quick_open: quick_open::QuickOpen,
     workspace: Option<workspace::Workspace>,
     pending_main_pane: Option<workspace::MainPane>,
     closing_window: bool,
@@ -442,6 +450,7 @@ impl App {
             zoom: 1.0,
             pan: Vec2::ZERO,
             request_fit: true,
+            pending_map_target: None,
             frames: 0,
             hover: None,
             last_canvas: None,
@@ -452,6 +461,7 @@ impl App {
             watcher: None,
             watch_on: true,
             editors: editor::Editors::new(),
+            quick_open: quick_open::QuickOpen::default(),
             workspace: Some(workspace::Workspace::default()),
             pending_main_pane: None,
             closing_window: false,
@@ -519,7 +529,7 @@ impl App {
                 && let Some(n) = tree::find_mut(t, &d)
                 && n.children.is_some()
             {
-                self.scanner.rescan(n);
+                self.scanner.rescan(n, self.selected.as_deref());
                 touched = true;
             }
         }
@@ -570,6 +580,35 @@ impl App {
         if self.preview.open {
             self.open_preview(path.to_path_buf(), ctx);
         }
+    }
+
+    fn apply_navigation(&mut self, plan: tree::RevealPlan, ctx: &egui::Context) {
+        let result = self
+            .tree
+            .as_mut()
+            .ok_or_else(|| String::from("当前工作区不可用"))
+            .and_then(|root| self.scanner.apply_reveal(root, plan));
+        let path = match result {
+            Ok(path) => path,
+            Err(error) => {
+                self.error = Some(error);
+                return;
+            }
+        };
+        for ancestor in path.ancestors() {
+            self.collapsed.remove(ancestor);
+        }
+        self.rebuild();
+        self.activate(&path, false, ctx);
+        self.workspace
+            .as_mut()
+            .expect("workspace outside render")
+            .activate_main_pane(workspace::MainPane::Map);
+        self.pending_main_pane = None;
+        self.pending_map_target = Some(path.clone());
+        self.pending_file = Some(path);
+        self.error = None;
+        ctx.request_repaint();
     }
 
     fn open_preview(&mut self, path: PathBuf, ctx: &egui::Context) {
@@ -645,10 +684,12 @@ impl App {
     }
 
     fn change_root(&mut self, p: PathBuf) {
+        self.quick_open.cancel();
         self.root = p;
         self.path_input = self.root.display().to_string();
         self.collapsed.clear();
         self.selected = None;
+        self.pending_map_target = None;
         self.close_preview();
         self.reload();
         self.restart_watcher();
@@ -705,7 +746,11 @@ impl eframe::App for App {
         if self.editors.take_close_cancelled() {
             self.closing_window = false;
         }
-        if ctx.input(|i| i.viewport().close_requested()) && !self.editors.is_empty() {
+        let close_requested = ctx.input(|i| i.viewport().close_requested());
+        if close_requested {
+            self.quick_open.cancel();
+        }
+        if close_requested && !self.editors.is_empty() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.closing_window = true;
             self.editors.request_close_all();
@@ -715,13 +760,20 @@ impl eframe::App for App {
         }
         self.poll_preview(&ctx);
         self.handle_keys(&ctx);
+        if let Some(plan) = self.quick_open.ui(&ctx) {
+            self.apply_navigation(plan, &ctx);
+        }
         if let Some(path) = self.pending_note.take() {
+            self.editors
+                .focus_document(&path, editor::DocumentKind::Note);
             self.workspace
                 .as_mut()
                 .expect("workspace outside render")
                 .open(path, editor::DocumentKind::Note);
         }
         if let Some(path) = self.pending_file.take() {
+            self.editors
+                .focus_document(&path, editor::DocumentKind::File);
             self.workspace
                 .as_mut()
                 .expect("workspace outside render")
@@ -798,6 +850,13 @@ impl eframe::App for App {
                 {
                     self.pending_file = Some(path.clone());
                     ctx.request_repaint();
+                }
+                if ui
+                    .add_enabled(!self.closing_window, egui::Button::new("快速打开").small())
+                    .on_hover_text("按名称或路径打开工作区文件（Ctrl/Cmd+P）")
+                    .clicked()
+                {
+                    self.quick_open.open(&ctx, &self.root, self.opts);
                 }
             });
             ui.horizontal_wrapped(|ui| {
@@ -985,6 +1044,28 @@ impl App {
             self.fit(canvas);
             self.request_fit = false;
         }
+        if let Some(path) = self.pending_map_target.take()
+            && let Some(node) = self.graph.nodes.iter().find(|node| node.path == path)
+        {
+            let context = node
+                .path
+                .parent()
+                .and_then(|path| self.graph.nodes.iter().find(|parent| parent.path == path))
+                .map_or(node.rect, |parent| parent.rect.union(node.rect));
+            let fit = |rect: Rect| {
+                ((canvas.width() - 32.0) / rect.width())
+                    .min((canvas.height() - 32.0) / rect.height())
+            };
+            let context_fit = fit(context);
+            // Preserve path context when readable; cramped panes prioritize the file.
+            let (focus, limit) = if context_fit >= 0.85 {
+                (context, context_fit)
+            } else {
+                (node.rect, fit(node.rect).max(0.85))
+            };
+            self.zoom = self.zoom.max(0.85).min(limit);
+            self.pan = canvas.size() * 0.5 - focus.center().to_vec2() * self.zoom;
+        }
 
         if response.dragged() {
             self.pan += response.drag_delta();
@@ -1058,6 +1139,15 @@ impl App {
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::P)) {
+            if !self.closing_window && !self.quick_open.is_open() {
+                self.quick_open.open(ctx, &self.root, self.opts);
+            }
+            return;
+        }
+        if self.quick_open.is_open() {
+            return;
+        }
         if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::O)) {
             if let Some(path) = self.selected.as_ref().filter(|path| path.is_file()) {
                 self.pending_file = Some(path.clone());

@@ -116,6 +116,16 @@ impl Editors {
         }
     }
 
+    pub fn focus_document(&mut self, path: &Path, kind: DocumentKind) {
+        if let Some(document) = self
+            .documents
+            .values_mut()
+            .find(|document| document.path == path && document.kind == kind)
+        {
+            document.initial_focus = true;
+        }
+    }
+
     pub fn contains(&self, id: EditorId) -> bool {
         self.documents.contains_key(&id)
     }

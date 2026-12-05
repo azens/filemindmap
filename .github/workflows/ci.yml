@@ -44,7 +44,18 @@ jobs:
         run: cargo clippy --all-targets --release -- -D warnings
 
       - name: cargo test
+        env:
+          FMM_UI_CAPTURE_DIR: ${{ runner.temp }}/filemindmap-ui-captures
         run: cargo test --release
+
+      - name: Upload headless UI evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ui-${{ matrix.os }}
+          path: ${{ runner.temp }}/filemindmap-ui-captures
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: cargo build
         run: cargo build --release
