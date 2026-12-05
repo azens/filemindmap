@@ -17,6 +17,41 @@ pub enum DocumentKind {
 
 const DEBOUNCE: Duration = Duration::from_millis(500);
 
+fn syntax_luminance(color: egui::Color32) -> f32 {
+    let linear = egui::ecolor::linear_f32_from_gamma_u8;
+    0.2126 * linear(color.r()) + 0.7152 * linear(color.g()) + 0.0722 * linear(color.b())
+}
+
+fn readable_syntax_color(color: egui::Color32, background: f32) -> egui::Color32 {
+    let contrast = |color| {
+        let foreground = syntax_luminance(color);
+        (foreground.max(background) + 0.05) / (foreground.min(background) + 0.05)
+    };
+    if contrast(color) >= 4.5 {
+        return color;
+    }
+    let endpoint = if (background + 0.05) / 0.05 >= 1.05 / (background + 0.05) {
+        egui::Color32::BLACK
+    } else {
+        egui::Color32::WHITE
+    };
+    // Keep the syntax hue, moving only as far toward readable ink as necessary.
+    // Eight steps resolve the 8-bit channels, retaining a passing rounded color.
+    let mut readable = endpoint;
+    let (mut low, mut high) = (0.0, 1.0);
+    for _ in 0..8 {
+        let amount = (low + high) * 0.5;
+        let candidate = color.lerp_to_gamma(endpoint, amount);
+        if contrast(candidate) >= 4.5 {
+            high = amount;
+            readable = candidate;
+        } else {
+            low = amount;
+        }
+    }
+    readable
+}
+
 struct Document {
     path: PathBuf,
     kind: DocumentKind,
@@ -452,6 +487,12 @@ impl Editors {
                 text.as_str(),
                 language,
             );
+            // Bundled syntax themes can be too faint on the actual workbench
+            // surface (notably SolarizedLight's green/yellow tokens on white).
+            let background = syntax_luminance(ui.visuals().text_edit_bg_color());
+            for section in &mut job.sections {
+                section.format.color = readable_syntax_color(section.format.color, background);
+            }
             job.wrap.max_width = if wrap { width } else { f32::INFINITY };
             ui.fonts_mut(|fonts| fonts.layout_job(job))
         };

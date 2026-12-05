@@ -44,13 +44,15 @@ cargo run --release -- ~/某个目录
 
 顶部只保留「打开」「快速打开」「更多」「设置」。点击「打开」输入文件夹路径；重扫、收起、编辑选中文件和备注收在「更多」中，原有右键菜单和快捷键仍可用。
 
-「设置」或 Ctrl/Cmd+, 统一管理主题、界面缩放、自动更新、隐藏文件、每目录数量和编辑器显示。字号、自动换行对所有文件与备注生效；主题即时应用，全部偏好跨重启恢复。关闭设置返回原编辑器，Esc 不穿透关闭文档。
+「设置」或 Ctrl/Cmd+, 统一管理主题、界面缩放、自动更新、隐藏文件、每目录数量和编辑器显示。字号、自动换行对所有文件与备注生效；主题即时同步到编辑器、预览、工作区和原生窗口背景，全部偏好跨重启恢复。关闭设置返回原编辑器，Esc 不穿透关闭文档。
 
 底部状态栏显示当前路径、已加载节点数、更新模式和界面缩放；窄窗口优先保留必要内容。长路径与错误可通过「详情」查看全文和复制目录路径，快捷键说明也在此处。配置保存失败另有恢复操作，不被常规状态覆盖。
 
 设计参考和结构选型见[工作台设计研究](docs/design/workbench-redesign.md)。
 
 [暗色工作台](docs/screenshots/workbench-dark-headless.png) · [亮色工作台](docs/screenshots/workbench-light-headless.png) · [统一设置](docs/screenshots/workbench-settings-headless.png) · [窄屏高 DPI](docs/screenshots/workbench-narrow-2x-headless.png)。均为实际 App 的 headless 主题背景合成图，不是原生窗口截图。
+
+[亮色文档预览](docs/screenshots/theme-light-preview-headless.png) · [亮色代码编辑](docs/screenshots/theme-light-editor-headless.png) · [暗色文档预览](docs/screenshots/theme-dark-preview-headless.png) · [暗色代码编辑](docs/screenshots/theme-dark-editor-headless.png)。这些原始渲染的内容区由 App 自行绘制不透明主题底色，不以额外亮色合成背景掩盖透明问题。
 
 ## 交互
 

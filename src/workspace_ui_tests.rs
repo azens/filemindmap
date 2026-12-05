@@ -432,8 +432,6 @@ fn workspace_toolbar_glyphs_match_isolated_editor_at_same_coordinates() {
         .with_context_setup(|ctx| {
             crate::fonts::install(ctx);
             crate::workbench_style::install(ctx);
-            // build_ui adds a central-panel fill; the real dock uses Frame::NONE.
-            ctx.all_styles_mut(|style| style.visuals.panel_fill = egui::Color32::TRANSPARENT);
         })
         .build_ui(move |ui| {
             ui.scope_builder(egui::UiBuilder::new().max_rect(pane), |ui| {
@@ -479,40 +477,33 @@ fn workspace_toolbar_glyphs_match_isolated_editor_at_same_coordinates() {
         );
         let min = (rect.min.to_vec2() * pixels_per_point).floor();
         let max = (rect.max.to_vec2() * pixels_per_point).ceil();
-        let mut has_clear_background = false;
-        let mut has_opaque_ink = false;
+        // Match the actual workbench's opaque central surface. Alpha is now
+        // uniformly 255, so compare every RGB channel, not a vacuous alpha mask.
+        let background = reference.get_pixel(min.x as u32 - 2, min.y as u32);
+        assert_eq!(
+            background[3], 255,
+            "the reference must use its real opaque surface"
+        );
+        let mut has_background = false;
+        let mut has_visible_ink = false;
         for y in min.y as u32..max.y as u32 {
             for x in min.x as u32..max.x as u32 {
                 let actual = workspace_image.get_pixel(x, y);
                 let expected = reference.get_pixel(x, y);
-                // Different atlas UVs can perturb sub-byte interpolation even with
-                // predictable filtering, rounding premultiplied RGB differently.
-                // Linux evidence: blue 189 vs 190 at identical alpha 253. Alpha on
-                // this transparent toolbar is the full 8-bit glyph coverage:
-                // compare it exactly, not a thresholded silhouette or RGB tolerance.
                 assert_eq!(
-                    actual[3], expected[3],
-                    "{label} glyph coverage differs at physical pixel ({x}, {y})"
+                    actual, expected,
+                    "{label} glyph raster differs at physical pixel ({x}, {y})"
                 );
-                has_clear_background |= expected[3] == 0;
-                if expected[3] == 255 {
-                    has_opaque_ink = true;
-                    assert_eq!(
-                        actual, expected,
-                        "{label} solid glyph color differs at physical pixel ({x}, {y})"
-                    );
-                }
+                has_background |= expected == background;
+                has_visible_ink |= expected != background;
             }
         }
-        // An opaque surface would make coverage comparisons vacuous; an empty
-        // reference would not establish readable text or exercise its foreground.
+        // Reject both an empty label and a solid rectangle: exact full-color
+        // comparisons must exercise the glyph strokes and their negative space.
+        assert!(has_background, "{label} reference has no negative space");
         assert!(
-            has_clear_background,
-            "{label} reference background is opaque"
-        );
-        assert!(
-            has_opaque_ink,
-            "{label} reference has no solid glyph strokes"
+            has_visible_ink,
+            "{label} reference has no visible glyph strokes"
         );
     }
 }

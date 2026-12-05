@@ -71,7 +71,7 @@ fn assert_editor_theme(
         .find(|shape| shape.galley.text() == text)
         .expect("the dirty source must actually be painted");
     let glyphs = code.visual_bounding_rect().intersect(document);
-    let colors: Vec<_> = code
+    let tokens: Vec<_> = code
         .galley
         .job
         .sections
@@ -81,7 +81,12 @@ fn assert_editor_theme(
                 .trim()
                 .is_empty()
         })
-        .map(|section| section.format.color)
+        .map(|section| {
+            (
+                &text[section.byte_range.start.0..section.byte_range.end.0],
+                section.format.color,
+            )
+        })
         .collect();
     let pixels_per_point = harness.ctx.pixels_per_point();
     let image = harness.render().expect("render actual editor theme");
@@ -96,20 +101,37 @@ fn assert_editor_theme(
     let background = sample(document.right_bottom() - egui::vec2(16.0, 16.0));
     for (surface, pixel) in [
         ("editor", background),
-        ("active tab", sample(tab.center_top() + egui::vec2(0.0, 3.0))),
+        (
+            "active tab",
+            sample(tab.center_top() + egui::vec2(0.0, 3.0)),
+        ),
     ] {
         assert_eq!(pixel[3], 255, "{surface} must paint its background");
         let brightness = luminance([pixel[0], pixel[1], pixel[2]]);
         assert!(
-            if dark { brightness < 0.08 } else { brightness > 0.7 },
+            if dark {
+                brightness < 0.08
+            } else {
+                brightness > 0.7
+            },
             "{surface} has the wrong visible theme: {pixel:?}"
         );
     }
     let background = luminance([background[0], background[1], background[2]]);
-    for color in &colors {
+    let minimum = tokens
+        .iter()
+        .map(|(_, color)| contrast(background, luminance([color.r(), color.g(), color.b()])))
+        .fold(f32::INFINITY, f32::min);
+    eprintln!("editor dark={dark}: minimum syntax contrast {minimum:.5}:1");
+    assert!(
+        tokens.windows(2).any(|pair| pair[0].1 != pair[1].1),
+        "readable source must retain distinct syntax colors"
+    );
+    for (token, color) in &tokens {
+        let ratio = contrast(background, luminance([color.r(), color.g(), color.b()]));
         assert!(
-            contrast(background, luminance([color.r(), color.g(), color.b()])) >= 3.0,
-            "painted syntax token is illegible against the editor: {color:?}"
+            ratio >= 4.5,
+            "painted syntax token {token:?} is illegible: {ratio:.2}:1 against the editor"
         );
     }
     let min = (glyphs.min.to_vec2() * pixels_per_point).floor();
@@ -118,15 +140,18 @@ fn assert_editor_theme(
         .flat_map(|y| (min.x as u32..max.x as u32).map(move |x| (x, y)))
         .map(|(x, y)| {
             let pixel = image.get_pixel(x, y);
-            assert_eq!(pixel[3], 255, "source must paint onto its actual editor surface");
+            assert_eq!(
+                pixel[3], 255,
+                "source must paint onto its actual editor surface"
+            );
             contrast(background, luminance([pixel[0], pixel[1], pixel[2]]))
         })
         .fold(1.0_f32, f32::max);
     assert!(
-        strongest_glyph_contrast >= 3.0,
+        strongest_glyph_contrast >= 4.5,
         "rasterized source must contain readable glyph strokes: {strongest_glyph_contrast}"
     );
-    colors
+    tokens.into_iter().map(|(_, color)| color).collect()
 }
 
 #[test]
@@ -167,7 +192,10 @@ fn switching_editor_themes_repaints_source_and_tabs_without_losing_draft_focus_o
         capture(&mut harness, &format!("editor-theme-{index}-{choice}"));
         let colors = assert_editor_theme(&mut harness, draft, dark);
         if let Some(previous) = &previous {
-            assert_ne!(*previous, colors, "syntax colors must follow the visible theme");
+            assert_ne!(
+                *previous, colors,
+                "syntax colors must follow the visible theme"
+            );
         }
         previous = Some(colors);
     }
