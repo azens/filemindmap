@@ -41,7 +41,7 @@ def api(path, data=None, *, missing=False, method=None):
     )
     try:
         with urllib.request.urlopen(request, timeout=60) as response:
-            return json.load(response)
+            return None if response.status == 204 else json.load(response)
     except urllib.error.HTTPError as error:
         if missing and error.code == 404:
             return None
@@ -58,7 +58,24 @@ def tag_commit(tag):
 
 
 def release(tag):
-    return api(f"releases/tags/{urllib.parse.quote(tag, safe='')}", missing=True)
+    published = api(f"releases/tags/{urllib.parse.quote(tag, safe='')}", missing=True)
+    if published is not None:
+        return published
+    # The tag endpoint omits drafts, including an interrupted publication's staged assets.
+    page = 1
+    while True:
+        releases = api(f"releases?per_page=100&page={page}")
+        for candidate in releases:
+            if candidate["tag_name"] == tag:
+                return candidate
+        if len(releases) < 100:
+            return None
+        page += 1
+
+
+def uploaded_assets(existing_release):
+    return {asset["name"]: asset for asset in existing_release["assets"]
+            if asset["state"] == "uploaded"}
 
 
 def archive_names(version):
@@ -79,10 +96,10 @@ def sha256(path):
 
 
 def download(asset, path):
-    # Public release downloads need no bearer token; never forward API credentials to a CDN.
-    with urllib.request.urlopen(asset["browser_download_url"], timeout=120) as source:
-        with path.open("wb") as destination:
-            shutil.copyfileobj(source, destination, 1024 * 1024)
+    # gh handles authenticated draft assets and drops credentials on CDN redirects.
+    with path.open("wb") as destination:
+        subprocess.run(["gh", "api", "-H", "Accept: application/octet-stream", asset["url"]],
+                       stdout=destination, check=True)
     digest = asset.get("digest")
     if digest and digest != "sha256:" + sha256(path):
         raise ValueError(f"Downloaded asset digest mismatch: {path.name}")
@@ -112,10 +129,8 @@ def prepare():
     if tag != "v" + version or len(root_packages) != 1 or root_packages[0]["version"] != version:
         raise ValueError("Tag, source manifest and root lockfile version must agree")
     previous = release(tag) if publishing else None
-    existing = {asset["name"] for asset in previous["assets"]} if previous else set()
+    existing = set(uploaded_assets(previous)) if previous else set()
     mac = {name for name in archive_names(version) if "-macOS-" in name}
-    if existing & mac and not mac <= existing:
-        raise ValueError("Partial existing macOS pair: do not rebuild or replace a released archive")
     matrix = []
     for platform, arch, runner, target in PLATFORMS:
         extension = ".zip" if platform == "windows" else ".tar.gz"
@@ -127,6 +142,7 @@ def prepare():
         "source": source,
         "publish": str(publishing).lower(),
         "macos": str(not mac <= existing).lower(),
+        "macos_missing": json.dumps(sorted(mac - existing), separators=(",", ":")),
         "has_builds": str(bool(matrix)).lower(),
         "matrix": json.dumps({"include": matrix}, separators=(",", ":")),
     }
@@ -142,7 +158,7 @@ def collect(directory, tag, publishing):
     directory.mkdir(parents=True, exist_ok=True)
     previous = release(tag) if publishing else None
     if previous:
-        assets = {asset["name"]: asset for asset in previous["assets"]}
+        assets = uploaded_assets(previous)
         with tempfile.TemporaryDirectory() as temporary:
             recorded = {}
             if "SHA256SUMS.txt" in assets:
@@ -195,7 +211,13 @@ def publish(directory, tag, source):
             "tag_name": tag, "target_commitish": source, "name": f"FileMindMap {tag}",
             "draft": True, "generate_release_notes": True,
         })
-    existing = {asset["name"]: asset for asset in previous["assets"]}
+    for asset in previous["assets"]:
+        if asset["name"] in expected | {"SHA256SUMS.txt"} and asset["state"] != "uploaded":
+            if asset["state"] != "starter" or asset["size"] != 0:
+                raise ValueError(f"Upload still in progress; refusing replacement: {asset['name']}")
+            # GitHub documents these empty failed-upload placeholders as safe to remove.
+            api(f"releases/assets/{asset['id']}", method="DELETE")
+    existing = uploaded_assets(previous)
     for name in sorted(expected):
         path = directory / name
         if name in existing:
@@ -205,8 +227,11 @@ def publish(directory, tag, source):
             continue
         subprocess.run(["gh", "release", "upload", tag, str(path), "--repo",
                         os.environ["GITHUB_REPOSITORY"]], check=True)
-    subprocess.run(["gh", "release", "upload", tag, str(directory / "SHA256SUMS.txt"),
-                    "--repo", os.environ["GITHUB_REPOSITORY"], "--clobber"], check=True)
+    checksum_file = directory / "SHA256SUMS.txt"
+    checksum_asset = existing.get("SHA256SUMS.txt")
+    if not checksum_asset or checksum_asset.get("digest") != "sha256:" + sha256(checksum_file):
+        subprocess.run(["gh", "release", "upload", tag, str(checksum_file),
+                        "--repo", os.environ["GITHUB_REPOSITORY"], "--clobber"], check=True)
     body = previous.get("body") or ""
     marker = "## 多平台发行包"
     if marker not in body:
@@ -218,7 +243,8 @@ def publish(directory, tag, source):
             "- 六个档案统一校验见 SHA256SUMS.txt。原生 runner 已验证架构及解包后的 "
             "FMM_DUMP 启动导出；不等价于物理 GUI、输入法或跨屏验证。\n"
         )
-    api(f"releases/{previous['id']}", {"body": body, "draft": False}, method="PATCH")
+    if previous["draft"] or body != previous.get("body"):
+        api(f"releases/{previous['id']}", {"body": body, "draft": False}, method="PATCH")
     print(f"Published {tag}: six immutable archives and unified SHA256SUMS.txt")
 
 

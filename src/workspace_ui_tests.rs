@@ -74,13 +74,14 @@ pub(super) fn capture<State>(harness: &mut Harness<'_, State>, name: &str) {
         std::fs::create_dir_all(&directory).unwrap();
         let raw = harness.render().expect("render actual workspace");
         raw.save(directory.join(format!("{name}.png"))).unwrap();
-        // App::clear_color is translucent. Preserve the source RGBA and label this
-        // opaque theme-backed image as headless evidence, not a native screenshot.
-        let canvas = harness.ctx.global_style().visuals.window_fill();
+        // kittest clears to transparent, unlike the native renderer. Retain the
+        // unmodified RGBA evidence, and back this explicitly headless composite
+        // with the exact same clear color as App::clear_color.
+        let clear = crate::theme_clear_color(&harness.ctx.global_style().visuals);
         let mut composited = image::RgbaImage::from_pixel(
             raw.width(),
             raw.height(),
-            image::Rgba([canvas.r(), canvas.g(), canvas.b(), 255]),
+            image::Rgba(clear.map(|channel| (channel * 255.0).round() as u8)),
         );
         image::imageops::overlay(&mut composited, &raw, 0, 0);
         composited

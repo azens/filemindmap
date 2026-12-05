@@ -426,3 +426,272 @@ fn window_close_dismisses_more_menu_and_keeps_dirty_confirmation_operable() {
     );
     assert_eq!(std::fs::read_to_string(path).unwrap(), "# Original\n");
 }
+
+fn choose_theme(app: &mut Harness<'_, crate::App>, label: &str) {
+    app.get_by_label("设置").click();
+    app.run();
+    app.get_by_label(label).click();
+    app.run();
+    app.get_by_label("关闭设置").click();
+    app.run();
+}
+
+fn luminance(rgb: [u8; 3]) -> f32 {
+    let linear = rgb.map(|channel| {
+        let value = f32::from(channel) / 255.0;
+        if value <= 0.04045 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722
+}
+
+fn assert_preview_surface(
+    app: &mut Harness<'_, crate::App>,
+    content: &str,
+    light: bool,
+    capture: &str,
+) {
+    let image = app.render().expect("render the actual App preview");
+    if let Some(directory) = std::env::var_os("FMM_UI_CAPTURE_DIR") {
+        let directory = std::path::PathBuf::from(directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        image.save(directory.join(format!("{capture}.png"))).unwrap();
+    }
+    // This is the renderer's untouched RGBA output, not an image backed with an
+    // invented light color: transparent content is exactly the reported bug.
+    let background = image.get_pixel(image.width() * 3 / 4, image.height() / 2).0;
+    assert_eq!(
+        background[3], 255,
+        "preview must paint its own opaque surface instead of exposing the native near-black clear"
+    );
+    let background_luminance = luminance([background[0], background[1], background[2]]);
+    assert!(
+        if light { background_luminance > 0.8 } else { background_luminance < 0.05 },
+        "preview surface must follow the selected appearance: {background:?}"
+    );
+    let text = app.output().shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Text(text) if text.galley.text() == content => Some(text),
+        _ => None,
+    }).expect("real preview text must be painted");
+    let foreground = text.galley.job.sections[0].format.color;
+    let foreground_luminance = luminance([foreground.r(), foreground.g(), foreground.b()]);
+    let contrast = (foreground_luminance.max(background_luminance) + 0.05)
+        / (foreground_luminance.min(background_luminance) + 0.05);
+    assert!(contrast >= 4.5, "preview text must be readable on its painted surface: {contrast}");
+    let bounds = text.visual_bounding_rect();
+    let scale = app.ctx.pixels_per_point();
+    let mut glyph_pixels = 0;
+    for y in (bounds.top() * scale).ceil() as u32..(bounds.bottom() * scale).floor() as u32 {
+        for x in (bounds.left() * scale).ceil() as u32..(bounds.right() * scale).floor() as u32 {
+            let pixel = image.get_pixel(x, y).0;
+            let value = luminance([pixel[0], pixel[1], pixel[2]]);
+            if (value - background_luminance).abs() > 0.2 {
+                glyph_pixels += 1;
+            }
+        }
+    }
+    assert!(glyph_pixels > 40, "preview must rasterize contrasting, visible glyphs");
+    // Exercise the native renderer contract too: headless kittest itself always
+    // clears to transparent and therefore cannot establish the native clear.
+    let clear = eframe::App::clear_color(app.state(), &app.ctx.global_style().visuals);
+    assert_eq!(clear[3], 1.0, "the native window background must be opaque");
+    assert!(
+        if light { clear[0] > 0.9 } else { clear[0] < 0.1 },
+        "native clear must follow the visible content theme: {clear:?}"
+    );
+}
+
+#[test]
+fn preview_theme_switches_paint_readable_surfaces_and_native_backgrounds() {
+    let _guard = crate::ui_test_support::rendering_guard();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let path = root.join("README.md");
+    let content = "# Theme preview\nReadable Markdown on the actual preview surface.";
+    std::fs::write(&path, content).unwrap();
+    let notes = directory.path().join("notes.json");
+    let mut app = Harness::builder()
+        .with_size(vec2(1100.0, 760.0))
+        .with_context_setup(crate::fonts::install)
+        .build_eframe(move |_| {
+            let mut app = crate::App::new(root);
+            app.notes = crate::notes::Notes::from_file(notes);
+            app.watch_on = false;
+            app.watcher = None;
+            app.selected = Some(path);
+            app
+        });
+    app.run();
+    app.key_press(Key::Space);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while app.query_by_value(content).is_none() {
+        app.step();
+        assert!(std::time::Instant::now() < deadline, "actual preview must finish loading");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    app.run();
+    for (label, light, capture) in [
+        ("亮色", true, "theme-light-preview"),
+        ("暗色", false, "theme-dark-preview"),
+        ("亮色", true, "theme-light-preview-return"),
+    ] {
+        choose_theme(&mut app, label);
+        assert_preview_surface(&mut app, content, light, capture);
+    }
+    choose_theme(&mut app, "系统");
+    for (theme, light, capture) in [
+        (egui::Theme::Dark, false, "theme-system-dark-preview"),
+        (egui::Theme::Light, true, "theme-system-light-preview"),
+    ] {
+        app.input_mut().system_theme = Some(theme);
+        app.step();
+        app.run();
+        assert_preview_surface(&mut app, content, light, capture);
+    }
+    assert_eq!(std::fs::read_to_string(directory.path().join("project/README.md")).unwrap(), content);
+}
+
+fn select_map_file(app: &mut Harness<'_, crate::App>, filename: &str) {
+    let position = app
+        .output()
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == filename => {
+                Some(text.visual_bounding_rect().center())
+            }
+            _ => None,
+        })
+        .expect("the real map must paint the filename");
+    app.hover_at(position);
+    for pressed in [true, false] {
+        app.event(egui::Event::PointerButton {
+            pos: position,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    app.run();
+}
+
+fn assert_selected_map_card(app: &Harness<'_, crate::App>, filename: &str) {
+    let name = app.output().shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Text(text) if text.galley.text() == filename => Some(text),
+        _ => None,
+    }).expect("selected map filename must be painted");
+    let bounds = name.visual_bounding_rect();
+    let card = app.output().shapes.iter().filter_map(|shape| match &shape.shape {
+        egui::Shape::Rect(rect) if rect.rect.contains_rect(bounds) && rect.fill.is_opaque() => Some(rect),
+        _ => None,
+    }).min_by(|left, right| left.rect.area().total_cmp(&right.rect.area()))
+        .expect("the filename must have an actual painted card surface");
+    let background = luminance([card.fill.r(), card.fill.g(), card.fill.b()]);
+    let mut text_count = 0;
+    for text in app.output().shapes.iter().filter_map(|shape| match &shape.shape {
+        egui::Shape::Text(text) if card.rect.contains_rect(text.visual_bounding_rect()) => Some(text),
+        _ => None,
+    }) {
+        let color = text.galley.job.sections[0].format.color;
+        let foreground = luminance([color.r(), color.g(), color.b()]);
+        let contrast = (foreground.max(background) + 0.05) / (foreground.min(background) + 0.05);
+        assert!(contrast >= 4.5, "map filename and metadata must remain legible: {} ({contrast})", text.galley.text());
+        text_count += 1;
+    }
+    assert!(text_count >= 2, "the real card must include filename and file metadata");
+    let stroke = app.output().shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Rect(rect) if rect.rect == card.rect && rect.stroke.width > 0.0 => Some(rect.stroke),
+        _ => None,
+    }).expect("the selected node must paint its selection outline");
+    let foreground = luminance([stroke.color.r(), stroke.color.g(), stroke.color.b()]);
+    assert!(
+        (foreground.max(background) + 0.05) / (foreground.min(background) + 0.05) >= 3.0,
+        "the selected node outline must contrast with its card"
+    );
+}
+
+#[test]
+fn image_and_information_previews_and_selected_map_follow_appearance() {
+    let _guard = crate::ui_test_support::rendering_guard();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let picture = root.join("sample.png");
+    // Transparent image pixels must expose the themed preview, not black.
+    let mut pixels = image::RgbaImage::from_pixel(32, 32, image::Rgba([0, 0, 0, 0]));
+    for y in 8..24 {
+        for x in 8..24 {
+            pixels.put_pixel(x, y, image::Rgba([230, 40, 90, 255]));
+        }
+    }
+    pixels.save(&picture).unwrap();
+    let binary = root.join("sample.exe");
+    std::fs::write(&binary, [0, 1, 2, 3]).unwrap();
+    let notes = directory.path().join("notes.json");
+    let mut app = Harness::builder()
+        .with_size(vec2(1100.0, 760.0))
+        .with_context_setup(crate::fonts::install)
+        .build_eframe(move |_| {
+            let mut app = crate::App::new(root);
+            app.notes = crate::notes::Notes::from_file(notes);
+            app.watch_on = false;
+            app.watcher = None;
+            app
+        });
+    app.run();
+    for (label, light) in [("亮色", true), ("暗色", false)] {
+        choose_theme(&mut app, label);
+        select_map_file(&mut app, "sample.png");
+        assert_selected_map_card(&app, "sample.png");
+        app.key_press(Key::Space);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let bounds = loop {
+            app.step();
+            if let Some(bounds) = app.output().shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.brush.is_some() => Some(rect.rect),
+                _ => None,
+            }) {
+                break bounds;
+            }
+            assert!(std::time::Instant::now() < deadline, "actual PNG preview must load");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        app.run();
+        assert_preview_surface(&mut app, "sample.png", light, if light { "theme-light-image" } else { "theme-dark-image" });
+        let rendered = app.render().unwrap();
+        let center = bounds.center() * app.ctx.pixels_per_point();
+        let center_pixel = rendered.get_pixel(center.x as u32, center.y as u32).0;
+        assert!(center_pixel[0] > 200 && center_pixel[1] < 80, "the real decoded image must be visible");
+        let corner = (bounds.left_top() + vec2(2.0, 2.0)) * app.ctx.pixels_per_point();
+        let corner_pixel = rendered.get_pixel(corner.x as u32, corner.y as u32).0;
+        assert_eq!(corner_pixel[3], 255, "transparent image pixels must have an opaque workspace backing");
+        let value = luminance([corner_pixel[0], corner_pixel[1], corner_pixel[2]]);
+        assert!(if light { value > 0.8 } else { value < 0.05 }, "transparent image pixels must expose the current theme");
+        app.get_by_label("关闭预览").click();
+        app.run();
+        select_map_file(&mut app, "sample.exe");
+        assert_selected_map_card(&app, "sample.exe");
+        app.key_press(Key::Space);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let info = loop {
+            app.step();
+            if let Some(info) = app.output().shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text().contains("二进制文件，不做内容预览。") => Some(text.galley.text().to_owned()),
+                _ => None,
+            }) {
+                break info;
+            }
+            assert!(std::time::Instant::now() < deadline, "actual file information must load");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        app.run();
+        assert!(info.contains(&binary.display().to_string()), "information must identify the real file");
+        assert_preview_surface(&mut app, &info, light, if light { "theme-light-info" } else { "theme-dark-info" });
+        app.get_by_label("关闭预览").click();
+        app.run();
+    }
+}

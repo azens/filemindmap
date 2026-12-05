@@ -34,6 +34,7 @@ jobs:
       source: ${{ steps.plan.outputs.source }}
       publish: ${{ steps.plan.outputs.publish }}
       macos: ${{ steps.plan.outputs.macos }}
+      macos_missing: ${{ steps.plan.outputs.macos_missing }}
       has_builds: ${{ steps.plan.outputs.has_builds }}
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:
@@ -216,6 +217,18 @@ jobs:
           grep -F 'release-probe-资料.md' default-root.txt
           test ! -e "$probe/home/.filemindmap"
           rm -r "$probe"
+      - name: Keep only missing macOS archives
+        env:
+          MISSING: ${{ needs.prepare.outputs.macos_missing }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          missing = set(json.loads(os.environ["MISSING"]))
+          for archive in Path("dist").iterdir():
+              if archive.name not in missing:
+                  archive.unlink()
+          PY
       - uses: actions/upload-artifact@v7
         with:
           name: release-package-macos-universal
@@ -259,7 +272,7 @@ jobs:
   publish:
     name: Publish all verified platform packages
     needs: [prepare, assemble]
-    if: needs.prepare.outputs.publish == 'true'
+    if: ${{ always() && needs.prepare.result == 'success' && needs.assemble.result == 'success' && needs.prepare.outputs.publish == 'true' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write

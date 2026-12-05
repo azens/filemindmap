@@ -213,7 +213,7 @@ fn palette(dark: bool) -> Palette {
             dot: Color32::from_rgba_unmultiplied(255, 255, 255, 9),
             node_fill: Color32::from_rgb(24, 27, 35),
             text: Color32::from_rgb(230, 235, 245),
-            meta: Color32::from_rgb(116, 124, 141),
+            meta: Color32::from_rgb(158, 170, 191),
             stroke: Color32::from_rgb(47, 53, 68),
             badge_fill: Color32::from_rgb(44, 50, 66),
             badge_text: Color32::from_rgb(186, 196, 214),
@@ -227,7 +227,7 @@ fn palette(dark: bool) -> Palette {
             dot: Color32::from_rgba_unmultiplied(20, 30, 50, 16),
             node_fill: Color32::WHITE,
             text: Color32::from_rgb(28, 33, 43),
-            meta: Color32::from_rgb(136, 144, 160),
+            meta: Color32::from_rgb(82, 95, 117),
             stroke: Color32::from_rgb(214, 219, 229),
             badge_fill: Color32::from_rgb(225, 229, 238),
             badge_text: Color32::from_rgb(66, 76, 96),
@@ -236,6 +236,10 @@ fn palette(dark: bool) -> Palette {
             group_a: 0.05,
         }
     }
+}
+
+fn theme_clear_color(visuals: &egui::Visuals) -> [f32; 4] {
+    visuals.panel_fill.to_normalized_gamma_f32()
 }
 
 fn mix(bg: Color32, fg: Color32, a: f32) -> Color32 {
@@ -941,6 +945,10 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        theme_clear_color(visuals)
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if self.frames == 0 {
@@ -1093,7 +1101,7 @@ impl eframe::App for App {
             workspace.activate_editor(id);
         }
         let output = egui::CentralPanel::default()
-            .frame(egui::Frame::NONE)
+            .frame(egui::Frame::NONE.fill(ctx.global_style().visuals.panel_fill))
             .show(ui, |ui| {
                 if self.modal_open() || modal_at_start || popup_at_start {
                     ui.disable();

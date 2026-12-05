@@ -44,6 +44,157 @@ fn capture(harness: &mut Harness<'_, crate::App>, name: &str) {
     }
 }
 
+fn assert_editor_theme(
+    harness: &mut Harness<'_, crate::App>,
+    text: &str,
+    dark: bool,
+) -> Vec<egui::Color32> {
+    fn luminance(rgb: [u8; 3]) -> f32 {
+        let linear = |channel: u8| {
+            let value = f32::from(channel) / 255.0;
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2])
+    }
+    fn contrast(a: f32, b: f32) -> f32 {
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    let document = harness.get_by_label("文档内容").rect();
+    let tab = harness.get_by_label("sample.rs").rect();
+    let code = painted_text(harness)
+        .into_iter()
+        .find(|shape| shape.galley.text() == text)
+        .expect("the dirty source must actually be painted");
+    let glyphs = code.visual_bounding_rect().intersect(document);
+    let colors: Vec<_> = code
+        .galley
+        .job
+        .sections
+        .iter()
+        .filter(|section| {
+            !text[section.byte_range.start.0..section.byte_range.end.0]
+                .trim()
+                .is_empty()
+        })
+        .map(|section| section.format.color)
+        .collect();
+    let pixels_per_point = harness.ctx.pixels_per_point();
+    let image = harness.render().expect("render actual editor theme");
+    let sample = |position: egui::Pos2| {
+        *image.get_pixel(
+            (position.x * pixels_per_point) as u32,
+            (position.y * pixels_per_point) as u32,
+        )
+    };
+    // These surfaces are painted by the actual editor/tab, not composited over
+    // an invented headless background: transparent black must fail this check.
+    let background = sample(document.right_bottom() - egui::vec2(16.0, 16.0));
+    for (surface, pixel) in [
+        ("editor", background),
+        ("active tab", sample(tab.center_top() + egui::vec2(0.0, 3.0))),
+    ] {
+        assert_eq!(pixel[3], 255, "{surface} must paint its background");
+        let brightness = luminance([pixel[0], pixel[1], pixel[2]]);
+        assert!(
+            if dark { brightness < 0.08 } else { brightness > 0.7 },
+            "{surface} has the wrong visible theme: {pixel:?}"
+        );
+    }
+    let background = luminance([background[0], background[1], background[2]]);
+    for color in &colors {
+        assert!(
+            contrast(background, luminance([color.r(), color.g(), color.b()])) >= 3.0,
+            "painted syntax token is illegible against the editor: {color:?}"
+        );
+    }
+    let min = (glyphs.min.to_vec2() * pixels_per_point).floor();
+    let max = (glyphs.max.to_vec2() * pixels_per_point).ceil();
+    let strongest_glyph_contrast = (min.y as u32..max.y as u32)
+        .flat_map(|y| (min.x as u32..max.x as u32).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let pixel = image.get_pixel(x, y);
+            assert_eq!(pixel[3], 255, "source must paint onto its actual editor surface");
+            contrast(background, luminance([pixel[0], pixel[1], pixel[2]]))
+        })
+        .fold(1.0_f32, f32::max);
+    assert!(
+        strongest_glyph_contrast >= 3.0,
+        "rasterized source must contain readable glyph strokes: {strongest_glyph_contrast}"
+    );
+    colors
+}
+
+#[test]
+fn switching_editor_themes_repaints_source_and_tabs_without_losing_draft_focus_or_undo() {
+    let _render_guard = crate::ui_test_support::rendering_guard();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("workspace");
+    std::fs::create_dir(&root).unwrap();
+    let path = root.join("sample.rs");
+    let original = "fn original() {}\n";
+    let draft = "fn main() {\n    println!(\"retained draft\");\n}\n";
+    std::fs::write(&path, original).unwrap();
+    let mut harness = file_app(&root, &path);
+    replace_buffer(&mut harness, draft);
+    let mut previous = None;
+    for (index, (choice, system_theme, dark)) in [
+        ("亮色", egui::Theme::Dark, false),
+        ("暗色", egui::Theme::Light, true),
+        ("系统", egui::Theme::Light, false),
+        ("系统", egui::Theme::Dark, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        harness.input_mut().system_theme = Some(system_theme);
+        harness.get_by_label("设置").click();
+        harness.run();
+        harness.get_by_label(choice).click();
+        harness.run();
+        harness.key_press(Key::Escape);
+        harness.run();
+        harness.get_by_label("未保存");
+        assert_eq!(
+            harness.get_by_label("文档内容").value().as_deref(),
+            Some(draft)
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        capture(&mut harness, &format!("editor-theme-{index}-{choice}"));
+        let colors = assert_editor_theme(&mut harness, draft, dark);
+        if let Some(previous) = &previous {
+            assert_ne!(*previous, colors, "syntax colors must follow the visible theme");
+        }
+        previous = Some(colors);
+    }
+    // No click back into the source: settings must restore its keyboard focus
+    // and switching the theme must retain the existing document undo history.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run();
+    assert_eq!(
+        harness.get_by_label("文档内容").value().as_deref(),
+        Some(original)
+    );
+    harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    harness.run();
+    assert_eq!(
+        harness.get_by_label("文档内容").value().as_deref(),
+        Some(draft)
+    );
+    harness.event(egui::Event::Text("// still focused\n".into()));
+    harness.run();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        format!("{draft}// still focused\n")
+    );
+}
+
 #[test]
 fn file_formats_save_exact_utf8_only_on_command_s() {
     let _render_guard = crate::ui_test_support::rendering_guard();
