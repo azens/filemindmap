@@ -71,6 +71,8 @@ pub fn install(ctx: &egui::Context) {
                 widget.expansion = 0.0;
             }
             widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+            // Rails need a distinct surface; quiet buttons still use weak_bg_fill.
+            widgets.inactive.bg_fill = palette.badge_fill;
             widgets.hovered.bg_fill = palette.badge_fill;
             widgets.hovered.weak_bg_fill = palette.badge_fill;
             widgets.active.bg_fill = palette.badge_fill;

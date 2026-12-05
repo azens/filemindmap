@@ -414,10 +414,11 @@ fn workspace_toolbar_glyphs_match_isolated_editor_at_same_coordinates() {
     let labels = ["已保存", "查找"];
     let glyphs: Vec<_> = labels
         .into_iter()
-        .map(|label| (label, painted_label_rect(&workspace, label)))
+        .map(|label| (label, painted_label(&workspace, label).clone()))
         .collect();
     capture(&mut workspace, "workspace-glyph-regression");
     let workspace_image = workspace.render().expect("render the actual docked editor");
+    let pixels_per_point = workspace.ctx.pixels_per_point();
     // Keep only one live context, ruling out cross-context font texture ownership.
     drop(workspace);
 
@@ -430,7 +431,7 @@ fn workspace_toolbar_glyphs_match_isolated_editor_at_same_coordinates() {
         .with_context_setup(|ctx| {
             crate::fonts::install(ctx);
             crate::workbench_style::install(ctx);
-            // The docked editor has no panel fill behind its toolbar.
+            // build_ui adds a central-panel fill; the real dock uses Frame::NONE.
             ctx.all_styles_mut(|style| style.visuals.panel_fill = egui::Color32::TRANSPARENT);
         })
         .build_ui(move |ui| {
@@ -451,31 +452,80 @@ fn workspace_toolbar_glyphs_match_isolated_editor_at_same_coordinates() {
     isolated.get_by_value(ORIGINAL);
     capture(&mut isolated, "isolated-editor-glyph-reference");
     let reference = isolated.render().expect("render the same isolated editor");
-    for (label, rect) in glyphs {
-        assert_eq!(rect, painted_label_rect(&isolated, label));
-        let min = (rect.min.to_vec2() * 2.0).floor();
-        let max = (rect.max.to_vec2() * 2.0).ceil();
+    assert_eq!(pixels_per_point, isolated.ctx.pixels_per_point());
+    for (label, text) in glyphs {
+        let reference_text = painted_label(&isolated, label);
+        let rect = text.visual_bounding_rect();
+        assert_eq!(rect, reference_text.visual_bounding_rect());
+        assert_eq!(
+            text.galley.job.sections, reference_text.galley.job.sections,
+            "{label} text formatting differs in the docked editor"
+        );
+        assert_eq!(
+            (
+                text.fallback_color,
+                text.override_text_color,
+                text.opacity_factor,
+                text.underline,
+            ),
+            (
+                reference_text.fallback_color,
+                reference_text.override_text_color,
+                reference_text.opacity_factor,
+                reference_text.underline,
+            ),
+            "{label} text paint differs in the docked editor"
+        );
+        let min = (rect.min.to_vec2() * pixels_per_point).floor();
+        let max = (rect.max.to_vec2() * pixels_per_point).ceil();
+        let mut has_clear_background = false;
+        let mut has_opaque_ink = false;
         for y in min.y as u32..max.y as u32 {
             for x in min.x as u32..max.x as u32 {
+                let actual = workspace_image.get_pixel(x, y);
+                let expected = reference.get_pixel(x, y);
+                // Different atlas UVs can perturb sub-byte interpolation even with
+                // predictable filtering, rounding premultiplied RGB differently.
+                // Linux evidence: blue 189 vs 190 at identical alpha 253. Alpha on
+                // this transparent toolbar is the full 8-bit glyph coverage:
+                // compare it exactly, not a thresholded silhouette or RGB tolerance.
                 assert_eq!(
-                    workspace_image.get_pixel(x, y),
-                    reference.get_pixel(x, y),
-                    "{label} glyph differs in the docked editor at physical pixel ({x}, {y})"
+                    actual[3], expected[3],
+                    "{label} glyph coverage differs at physical pixel ({x}, {y})"
                 );
+                has_clear_background |= expected[3] == 0;
+                if expected[3] == 255 {
+                    has_opaque_ink = true;
+                    assert_eq!(
+                        actual, expected,
+                        "{label} solid glyph color differs at physical pixel ({x}, {y})"
+                    );
+                }
             }
         }
+        // An opaque surface would make coverage comparisons vacuous; an empty
+        // reference would not establish readable text or exercise its foreground.
+        assert!(
+            has_clear_background,
+            "{label} reference background is opaque"
+        );
+        assert!(
+            has_opaque_ink,
+            "{label} reference has no solid glyph strokes"
+        );
     }
 }
 
-fn painted_label_rect<State>(harness: &Harness<'_, State>, label: &str) -> Rect {
+fn painted_label<'h, State>(
+    harness: &'h Harness<'_, State>,
+    label: &str,
+) -> &'h egui::epaint::TextShape {
     harness
         .output()
         .shapes
         .iter()
         .find_map(|clipped| match &clipped.shape {
-            egui::Shape::Text(text) if text.galley.text() == label => {
-                Some(text.visual_bounding_rect())
-            }
+            egui::Shape::Text(text) if text.galley.text() == label => Some(text),
             _ => None,
         })
         .expect("the label must be actually painted")

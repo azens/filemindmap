@@ -326,3 +326,92 @@ fn directory_errors_and_full_paths_remain_available_from_status_details() {
     app.get_by_label("文档内容");
     assert!(!missing.exists());
 }
+
+#[test]
+fn more_menu_escape_preserves_preview_and_dirty_editor_and_returns_save_focus() {
+    let _guard = crate::ui_test_support::rendering_guard();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let path = root.join("README.md");
+    std::fs::write(&path, "# Preview original\n").unwrap();
+    let mut app = session_app(&root, directory.path(), vec2(1100.0, 760.0), 1.0);
+    let position = crate::workspace_ui_tests::painted_filename(&app, "README.md").center();
+    app.hover_at(position);
+    for pressed in [true, false] {
+        app.event(egui::Event::PointerButton {
+            pos: position,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    app.run();
+    app.key_press(Key::Space);
+    app.run();
+    app.get_by_label("关闭预览");
+    app.get_by_label("文档内容").click();
+    app.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    app.event(egui::Event::Text("# Draft after menu\n".into()));
+    app.run();
+    app.get_by_label("更多").click();
+    app.run();
+    app.get_by_label("重扫");
+    app.key_press(Key::Escape);
+    app.run();
+    assert!(app.query_by_label("重扫").is_none());
+    app.get_by_label("关闭预览");
+    assert!(app.query_by_label("保存并关闭").is_none());
+    assert_eq!(
+        app.get_by_label("文档内容").value().as_deref(),
+        Some("# Draft after menu\n")
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "# Preview original\n"
+    );
+    app.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    app.run();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "# Draft after menu\n"
+    );
+}
+
+#[test]
+fn window_close_dismisses_more_menu_and_keeps_dirty_confirmation_operable() {
+    let _guard = crate::ui_test_support::rendering_guard();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let path = root.join("README.md");
+    std::fs::write(&path, "# Original\n").unwrap();
+    let mut app = session_app(&root, directory.path(), vec2(1100.0, 760.0), 1.0);
+    app.get_by_label("文档内容").click();
+    app.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    app.event(egui::Event::Text("# Retained draft\n".into()));
+    app.run();
+    app.get_by_label("更多").click();
+    app.run();
+    app.get_by_label("重扫");
+    app.input_mut()
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .events
+        .push(egui::ViewportEvent::Close);
+    app.step();
+    app.run();
+    assert!(
+        app.query_by_label("重扫").is_none(),
+        "window close must dismiss transient actions"
+    );
+    app.get_by_label("取消").click();
+    app.run();
+    assert!(app.query_by_label("保存并关闭").is_none());
+    assert_eq!(
+        app.get_by_label("文档内容").value().as_deref(),
+        Some("# Retained draft\n")
+    );
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "# Original\n");
+}

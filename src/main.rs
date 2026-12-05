@@ -827,19 +827,17 @@ impl eframe::App for App {
             workbench_style::install(&ctx);
         }
         let modal_at_start = self.modal_open();
+        let popup_at_start = egui::Popup::is_any_open(&ctx);
         // Remember focus before pointer-down moves it onto a command button.
         // Popup/modal interactions must not replace the editor to return to.
-        if !modal_at_start
-            && !egui::Popup::is_any_open(&ctx)
-            && ctx.input(|input| input.pointer.any_pressed())
-        {
+        if !modal_at_start && !popup_at_start && ctx.input(|input| input.pointer.any_pressed()) {
             self.modal_return_focus = ctx.memory(|memory| memory.focused());
         }
         let previous_focus = self
             .modal_return_focus
             .or_else(|| ctx.memory(|memory| memory.focused()));
         let restore_modal_focus = modal_at_start
-            && !egui::Popup::is_any_open(&ctx)
+            && !popup_at_start
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         if restore_modal_focus {
             self.settings_open = false;
@@ -877,6 +875,8 @@ impl eframe::App for App {
         }
         let mut close_requested = ctx.input(|i| i.viewport().close_requested());
         if close_requested {
+            egui::Popup::close_all(&ctx);
+            self.menu = None;
             self.settings_open = false;
             self.directory_open = false;
             self.details_open = false;
@@ -900,7 +900,7 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.poll_preview(&ctx);
-        if !self.closing_window && !self.modal_open() && !modal_at_start {
+        if !self.closing_window && !self.modal_open() && !modal_at_start && !popup_at_start {
             self.handle_keys(&ctx);
         }
         if !self.modal_open()
@@ -978,7 +978,7 @@ impl eframe::App for App {
         let output = egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
-                if self.modal_open() || modal_at_start {
+                if self.modal_open() || modal_at_start || popup_at_start {
                     ui.disable();
                 }
                 workspace.ui(ui, |ui, pane| match pane {
@@ -1025,11 +1025,21 @@ impl eframe::App for App {
 
         let dark = ctx.theme() == egui::Theme::Dark;
         let p = palette(dark);
-        if self.last_canvas.is_some() && !self.modal_open() && !modal_at_start {
+        if self.last_canvas.is_some() && !self.modal_open() && !modal_at_start && !popup_at_start {
             self.zoom_bar(&ctx, &p);
         }
         if !self.closing_window && !self.modal_open() && !modal_at_start {
             self.context_menu_ui(&ctx, &p);
+        }
+        if popup_at_start
+            && !egui::Popup::is_any_open(&ctx)
+            && !self.modal_open()
+            && !self.quick_open.is_open()
+            && !self.closing_window
+            && let Some(id) = self.modal_return_focus.take()
+        {
+            ctx.memory_mut(|memory| memory.request_focus(id));
+            ctx.request_repaint();
         }
     }
 }
