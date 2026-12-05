@@ -760,7 +760,7 @@ impl App {
 
     fn change_root(&mut self, p: PathBuf) {
         self.quick_open.cancel();
-        self.root = p;
+        self.root = std::path::absolute(&p).unwrap_or(p);
         self.path_input = self.root.display().to_string();
         self.collapsed.clear();
         self.selected = None;

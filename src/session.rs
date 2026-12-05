@@ -18,6 +18,7 @@ struct Envelope {
 pub struct SessionStore {
     path: PathBuf,
     previous: Option<String>,
+    loaded: bool,
     blocked: Option<String>,
 }
 
@@ -34,12 +35,14 @@ impl SessionStore {
         Self {
             path,
             previous: None,
+            loaded: false,
             blocked: None,
         }
     }
 
     pub fn load(&mut self) -> Result<Option<SessionState>, String> {
         let result = self.read();
+        self.loaded = result.is_ok();
         self.blocked = result.as_ref().err().cloned();
         result
     }
@@ -74,7 +77,7 @@ impl SessionStore {
                 "Session saving blocked until explicit backup/reset: {error}"
             ));
         }
-        if self.previous.is_none() {
+        if !self.loaded {
             self.load()?;
         }
         let text = encode(state)?;
@@ -88,8 +91,11 @@ impl SessionStore {
             std::fs::create_dir_all(parent)
                 .map_err(|error| format!("Cannot create session directory: {error}"))?;
         }
-        crate::file_io::atomic_write_text(&self.path, text, expected)
-            .map_err(|error| format!("Cannot save session {}: {error}", self.path.display()))
+        let result = match expected {
+            Some(expected) => crate::file_io::atomic_write_text(&self.path, text, Some(expected)),
+            None => crate::file_io::atomic_create_text(&self.path, text),
+        };
+        result.map_err(|error| format!("Cannot save session {}: {error}", self.path.display()))
     }
 
     pub fn backup_and_reset(&mut self, state: &SessionState) -> Result<PathBuf, String> {
@@ -121,6 +127,7 @@ impl SessionStore {
             )
         })?;
         self.previous = Some(text);
+        self.loaded = true;
         self.blocked = None;
         Ok(backup_path)
     }
@@ -232,6 +239,29 @@ mod tests {
     }
 
     #[test]
+    fn missing_session_conflicts_with_external_creation_until_explicit_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let mut store = SessionStore::new(path.clone());
+        assert!(store.load().unwrap().is_none());
+        let local = state(&dir.path().join("local"));
+        let mut external = state(&dir.path().join("external"));
+        external.ui_scale = 1.5;
+        SessionStore::new(path.clone()).save(&external).unwrap();
+        let external_bytes = std::fs::read(&path).unwrap();
+
+        assert!(store.save(&local).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), external_bytes);
+        let loaded = store.load().unwrap().unwrap();
+        assert_eq!(loaded.root, external.root);
+        assert_eq!(loaded.ui_scale, 1.5);
+        store.save(&local).unwrap();
+        let saved = SessionStore::new(path).load().unwrap().unwrap();
+        assert_eq!(saved.root, local.root);
+        assert_eq!(saved.ui_scale, 1.0);
+    }
+
+    #[test]
     fn external_edits_are_preserved_until_explicit_reload() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session.json");
@@ -314,9 +344,5 @@ mod tests {
         let loaded = SessionStore::new(path).load().unwrap().unwrap();
         assert_eq!(loaded.root, state.root);
         assert_eq!(loaded.ui_scale, 1.25);
-        assert_eq!(
-            serde_json::to_value(loaded.workspace).unwrap(),
-            serde_json::to_value(state.workspace).unwrap()
-        );
     }
 }

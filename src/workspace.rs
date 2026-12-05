@@ -45,7 +45,8 @@ impl<'de> serde::Deserialize<'de> for WorkspaceState {
         }
         #[derive(serde::Deserialize)]
         struct SavedTiles {
-            next_tile_id: u64,
+            #[serde(rename = "next_tile_id")]
+            _next_tile_id: u64,
             tiles: HashMap<TileId, Tile<Pane>>,
             invisible: HashSet<TileId>,
         }
@@ -61,13 +62,11 @@ impl<'de> serde::Deserialize<'de> for WorkspaceState {
         let root = saved
             .root
             .ok_or_else(|| invalid("missing workspace root"))?;
-        if saved.tiles.next_tile_id == u64::MAX
-            || saved.tiles.tiles.keys().any(|id| id.0 >= u64::MAX - 1)
-            || saved
-                .tiles
-                .invisible
-                .iter()
-                .any(|id| !saved.tiles.tiles.contains_key(id))
+        if saved
+            .tiles
+            .invisible
+            .iter()
+            .any(|id| !saved.tiles.tiles.contains_key(id))
         {
             return Err(invalid("invalid workspace tile metadata"));
         }
@@ -92,11 +91,10 @@ impl<'de> serde::Deserialize<'de> for WorkspaceState {
                 Tile::Pane(Pane::Map) => maps += 1,
                 Tile::Pane(Pane::Preview) => previews += 1,
                 Tile::Pane(Pane::Editor { id, path, kind }) => {
-                    if *id >= u64::MAX - 1
-                        || !editors.insert(*id)
+                    if !editors.insert(*id)
                         || !documents.insert((path, matches!(kind, DocumentKind::Note)))
                     {
-                        return Err(invalid("duplicate document or invalid editor identity"));
+                        return Err(invalid("duplicate document or editor identity"));
                     }
                 }
                 Tile::Container(container) => {
@@ -155,8 +153,8 @@ impl<'de> serde::Deserialize<'de> for WorkspaceState {
         for id in saved.tiles.invisible {
             tiles.set_visible(id, false);
         }
-        // The persisted counter is not trusted; derive it from retained IDs.
-        tiles.recompute_next_tile_id();
+        // Persisted allocation counters are ignored; restore compacts identities
+        // before either allocator can be used.
         let mut tree = Tree::new(saved.id, root, tiles);
         tree.set_width(saved.width.unwrap_or(f32::INFINITY));
         tree.set_height(saved.height.unwrap_or(f32::INFINITY));
@@ -206,18 +204,63 @@ impl Workspace {
     }
 
     pub fn restore(state: WorkspaceState) -> Self {
-        let next_editor = state
-            .tree
-            .tiles
+        let mut tree = state.tree;
+        let mut old_ids: Vec<_> = tree.tiles.tile_ids().collect();
+        old_ids.sort_unstable_by_key(|id| id.0);
+        let remapped: HashMap<_, _> = old_ids
             .iter()
-            .filter_map(|(_, tile)| match tile {
-                Tile::Pane(Pane::Editor { id, .. }) => Some(id + 1),
-                _ => None,
-            })
-            .max()
-            .unwrap_or(1);
+            .enumerate()
+            .map(|(index, &old)| (old, TileId::from_u64(index as u64)))
+            .collect();
+        let mut tiles = Tiles::default();
+        let mut next_editor = 1;
+        for old in old_ids {
+            let id = remapped[&old];
+            let visible = tree.tiles.is_visible(old);
+            let mut tile = tree.tiles.remove(old).expect("retained workspace tile");
+            match &mut tile {
+                Tile::Pane(Pane::Editor { id, .. }) => {
+                    *id = next_editor;
+                    next_editor += 1;
+                }
+                Tile::Container(Container::Tabs(tabs)) => {
+                    for child in &mut tabs.children {
+                        *child = remapped[child];
+                    }
+                    tabs.active = tabs.active.map(|active| remapped[&active]);
+                }
+                Tile::Container(Container::Linear(linear)) => {
+                    for child in &mut linear.children {
+                        *child = remapped[child];
+                    }
+                    let shares = std::mem::take(&mut linear.shares);
+                    for (child, &share) in &shares {
+                        if let Some(&child) = remapped.get(child) {
+                            linear.shares.set_share(child, share);
+                        }
+                    }
+                }
+                Tile::Container(container) => {
+                    // Grid exposes replacement, not mutable cells. Zero-based
+                    // compact IDs never exceed their sorted old IDs, so replacing
+                    // in ascending order cannot overwrite an unremapped child.
+                    // The library keeps every grid hole and sizing share intact.
+                    let mut children: Vec<_> = container.children().copied().collect();
+                    children.sort_unstable_by_key(|child| child.0);
+                    for child in children {
+                        let _ = container.replace_child(child, remapped[&child]);
+                    }
+                }
+                _ => {}
+            }
+            tiles.insert(id, tile);
+            tiles.set_visible(id, visible);
+        }
+        tiles.recompute_next_tile_id();
+        tree.root = tree.root.map(|root| remapped[&root]);
+        tree.tiles = tiles;
         let mut workspace = Self {
-            tree: state.tree,
+            tree,
             next_editor,
             titles: HashMap::new(),
             changed: false,
@@ -577,11 +620,6 @@ mod tests {
             .map(|(key, _)| key.clone())
             .unwrap();
         let mut cases = Vec::new();
-        for id in [u64::MAX, u64::MAX - 1] {
-            let mut value = original.clone();
-            value["tree"]["tiles"]["tiles"][editor]["Pane"]["Editor"]["id"] = id.into();
-            cases.push(("exhausted editor IDs", value));
-        }
         let mut value = original.clone();
         value["tree"]["tiles"]["tiles"][other_editor]["Pane"]["Editor"]["id"] =
             original["tree"]["tiles"]["tiles"][editor]["Pane"]["Editor"]["id"].clone();

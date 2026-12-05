@@ -548,3 +548,99 @@ fn actual_relaunch_preserves_docked_file_note_and_high_dpi_controls() {
     }
     crate::workspace_ui_tests::capture(&mut restored, "session-restored-narrow-2x");
 }
+
+#[test]
+fn relative_directory_input_checkpoints_an_absolute_workspace_identity() {
+    let _guard = crate::ui_test_support::rendering_guard();
+    let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let previous = directory.path().join("previous");
+    let requested = directory.path().join("requested");
+    std::fs::create_dir(&previous).unwrap();
+    std::fs::create_dir(&requested).unwrap();
+    std::fs::write(
+        requested.join("relative.md"),
+        "# Cwd-independent document\n",
+    )
+    .unwrap();
+    let relative = PathBuf::from(directory.path().file_name().unwrap()).join("requested");
+    let session_file = directory.path().join("session.json");
+    let notes_file = directory.path().join("notes.json");
+    let mut first = launch(
+        Some(previous.clone()),
+        previous.clone(),
+        session_file.clone(),
+        notes_file.clone(),
+    );
+    first
+        .query(
+            egui_kittest::kittest::By::new()
+                .role(egui::Role::TextInput)
+                .value(previous.to_str().unwrap()),
+        )
+        .expect("the actual project directory input")
+        .click();
+    first.run();
+    first.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    first.event(egui::Event::Text(relative.to_str().unwrap().to_owned()));
+    first.key_press(egui::Key::Enter);
+    first.run();
+    open_file(&mut first, "relative.md", "# Cwd-independent document\n");
+    request_close(&mut first);
+    wait_for_close_command(&mut first);
+    let state = SessionStore::new(session_file.clone())
+        .load()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        state.root, requested,
+        "a persisted root must not depend on the next launch cwd"
+    );
+    drop(first);
+    let restored = launch(None, previous, session_file, notes_file);
+    assert_root(&restored, &requested);
+    assert!(crate::navigation_ui_tests::has_document(
+        &restored,
+        "# Cwd-independent document\n"
+    ));
+}
+
+#[test]
+fn cancelling_multi_document_exit_reverses_provisional_discard_without_losing_buffers() {
+    let _guard = crate::ui_test_support::rendering_guard();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let alpha = root.join("alpha.md");
+    let beta = root.join("beta.md");
+    std::fs::write(&alpha, "# Original A\n").unwrap();
+    std::fs::write(&beta, "# Original B\n").unwrap();
+    let mut app = launch(
+        Some(root.clone()),
+        root,
+        directory.path().join("session.json"),
+        directory.path().join("notes.json"),
+    );
+    open_file(&mut app, "alpha.md", "# Original A\n");
+    replace_document(&mut app, "# Unsaved A\n");
+    open_file(&mut app, "beta.md", "# Original B\n");
+    replace_document(&mut app, "# Unsaved B\n");
+    request_close(&mut app);
+    app.get_by_label("放弃更改").click();
+    app.run();
+    app.get_by_label("取消").click();
+    app.run();
+    app.get_by_label("alpha.md").click();
+    app.run();
+    assert!(crate::navigation_ui_tests::has_document(
+        &app,
+        "# Unsaved A\n"
+    ));
+    app.get_by_label("beta.md").click();
+    app.run();
+    assert!(crate::navigation_ui_tests::has_document(
+        &app,
+        "# Unsaved B\n"
+    ));
+    assert_eq!(std::fs::read_to_string(alpha).unwrap(), "# Original A\n");
+    assert_eq!(std::fs::read_to_string(beta).unwrap(), "# Original B\n");
+}

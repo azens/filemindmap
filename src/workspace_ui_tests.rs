@@ -670,3 +670,186 @@ fn second_app_restores_user_split_sizes_tab_order_and_editable_documents() {
     );
     second.check_accessibility();
 }
+
+fn restored_identity_allows_independent_documents(
+    largest_editor: Option<u64>,
+    largest_tile: Option<u64>,
+) {
+    use crate::{
+        navigation_ui_tests::{has_document, wait_until},
+        workspace::{Workspace, WorkspaceState},
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("workspace");
+    std::fs::create_dir_all(root.join("left")).unwrap();
+    std::fs::create_dir(root.join("right")).unwrap();
+    let documents = [
+        (
+            "left/shared.txt",
+            "left original\nsource document\n",
+            "left saved independently\nsource document\n",
+        ),
+        (
+            "right/shared.txt",
+            "right original\nsource document\n",
+            "right saved independently\nsource document\n",
+        ),
+        (
+            "gamma.txt",
+            "gamma original\nnew document\n",
+            "gamma saved independently\nnew document\n",
+        ),
+        (
+            "delta.txt",
+            "delta original\nnew document\n",
+            "delta saved independently\nnew document\n",
+        ),
+    ];
+    for (path, original, _) in documents {
+        std::fs::write(root.join(path), original).unwrap();
+    }
+    let tile = |id: u64| largest_tile.map_or(id, |max| max - 7 + id);
+    let editor = |id: u64| largest_editor.map_or(id, |max| max - 2 + id);
+    let mut saved = serde_json::to_value(Workspace::default().snapshot()).unwrap();
+    saved["tree"]["root"] = tile(7).into();
+    saved["tree"]["tiles"] = serde_json::json!({
+        "next_tile_id": largest_tile.unwrap_or(u64::MAX - 1),
+        "invisible": [tile(2)],
+        "tiles": {
+            tile(1).to_string(): {"Pane": "Map"},
+            tile(2).to_string(): {"Pane": "Preview"},
+            tile(3).to_string(): {"Container": {"Tabs": {
+                "children": [tile(1), tile(2)], "active": tile(1)
+            }}},
+            tile(4).to_string(): {"Pane": {"Editor": {
+                "id": editor(1), "path": root.join("left/shared.txt"), "kind": "File"
+            }}},
+            tile(5).to_string(): {"Pane": {"Editor": {
+                "id": editor(2), "path": root.join("right/shared.txt"), "kind": "File"
+            }}},
+            tile(6).to_string(): {"Container": {"Tabs": {
+                "children": [tile(4), tile(5)], "active": tile(5)
+            }}},
+            tile(7).to_string(): {"Container": {"Linear": {
+                "children": [tile(3), tile(6)], "dir": "Horizontal",
+                "shares": {"shares": {tile(3).to_string(): 0.6, tile(6).to_string(): 1.4}}
+            }}}
+        }
+    });
+    if largest_tile.is_some() {
+        // Grid holes are positional; replacing identities must not pack them.
+        saved["tree"]["tiles"]["tiles"][tile(7).to_string()]["Container"] = serde_json::json!({"Grid": {
+            "children": [tile(3), null, tile(6)], "layout": {"Columns": 2},
+            "col_shares": [1.3, 0.7], "row_shares": [0.4, 0.6]
+        }});
+    }
+    let state_file = directory.path().join("workspace.json");
+    std::fs::write(&state_file, serde_json::to_vec(&saved).unwrap()).unwrap();
+
+    let launch = || {
+        let state: WorkspaceState =
+            serde_json::from_slice(&std::fs::read(&state_file).unwrap()).unwrap();
+        let restored_root = root.clone();
+        let notes_file = directory.path().join("notes.json");
+        let mut harness = Harness::builder()
+            .with_size(vec2(1400.0, 880.0))
+            .with_context_setup(crate::fonts::install)
+            .build_eframe(move |_| {
+                let mut app = App::new(restored_root);
+                app.workspace = Some(Workspace::restore(state));
+                app.notes = Notes::from_file(notes_file);
+                app.watch_on = false;
+                app.watcher = None;
+                app
+            });
+        harness.run();
+        harness
+    };
+    let mut first = launch();
+    first.get_by_value(documents[1].1);
+    assert!(first.query_by_label("预览").is_none());
+    let original_document = first.get_by_value(documents[1].1).rect();
+    let original_tabs = ["思维导图", "left/shared.txt", "right/shared.txt"]
+        .map(|label| first.get_by_label(label).rect());
+    assert!(original_tabs[1].left() < original_tabs[2].left());
+
+    for (path, original, edited) in &documents[2..] {
+        first.key_press_modifiers(Modifiers::COMMAND, Key::P);
+        first.step();
+        first.event(egui::Event::Text((*path).to_owned()));
+        wait_until(&mut first, "new document result", |harness| {
+            harness
+                .query_by_role_and_label(egui::Role::Button, path)
+                .is_some()
+        });
+        first.key_press(Key::Enter);
+        wait_until(&mut first, "new document", |harness| {
+            harness.query_by_label("搜索工作区文件").is_none() && has_document(harness, original)
+        });
+        replace(&mut first, original, edited);
+        save(&mut first, &root.join(path), edited);
+    }
+    for (path, original, edited) in &documents[..2] {
+        first.get_by_label(path).click();
+        first.run();
+        replace(&mut first, original, edited);
+        save(&mut first, &root.join(path), edited);
+    }
+    std::fs::write(
+        &state_file,
+        serde_json::to_vec(&first.state().workspace.as_ref().unwrap().snapshot()).unwrap(),
+    )
+    .unwrap();
+    drop(first);
+
+    let mut second = launch();
+    second.get_by_value(documents[1].2);
+    assert!(second.query_by_label("预览").is_none());
+    let restored_document = second.get_by_value(documents[1].2).rect();
+    assert!((restored_document.min - original_document.min).length() < 1.0);
+    assert!((restored_document.size() - original_document.size()).length() < 1.0);
+    for (label, expected) in ["思维导图", "left/shared.txt", "right/shared.txt"]
+        .into_iter()
+        .zip(original_tabs)
+    {
+        let actual = second.get_by_label(label).rect();
+        assert!((actual.min - expected.min).length() < 1.0, "{label}");
+        assert!((actual.size() - expected.size()).length() < 1.0, "{label}");
+    }
+    for (path, _, edited) in documents {
+        second.get_by_label(path).click();
+        second.run();
+        second.get_by_value(edited);
+        assert_eq!(std::fs::read_to_string(root.join(path)).unwrap(), edited);
+    }
+    replace(
+        &mut second,
+        documents[3].2,
+        "delta editable after relaunch\nnew document\n",
+    );
+    save(
+        &mut second,
+        &root.join("delta.txt"),
+        "delta editable after relaunch\nnew document\n",
+    );
+    second.check_accessibility();
+}
+
+#[test]
+fn near_maximum_editor_identities_restore_edit_and_relaunch() {
+    let _render_guard = crate::ui_test_support::rendering_guard();
+    restored_identity_allows_independent_documents(Some(u64::MAX - 2), None);
+}
+
+#[test]
+fn near_maximum_tile_identities_restore_edit_and_relaunch() {
+    let _render_guard = crate::ui_test_support::rendering_guard();
+    restored_identity_allows_independent_documents(None, Some(u64::MAX - 2));
+}
+
+#[test]
+fn maximum_editor_and_tile_identities_restore_edit_and_relaunch() {
+    let _render_guard = crate::ui_test_support::rendering_guard();
+    restored_identity_allows_independent_documents(Some(u64::MAX), Some(u64::MAX));
+}
