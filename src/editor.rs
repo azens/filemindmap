@@ -83,6 +83,13 @@ impl Document {
     fn edited(&mut self) {
         self.changed_at = Some(Instant::now());
         self.blocked = false;
+        self.discard = false;
+    }
+
+    fn request_save(&mut self) {
+        self.discard = false;
+        self.save_requested = true;
+        self.blocked = false;
     }
 
     fn due(&self, now: Instant) -> bool {
@@ -305,7 +312,7 @@ impl Editors {
                     focus_search = true;
                 }
                 if input.consume_key(egui::Modifiers::COMMAND, egui::Key::S) {
-                    doc.save_requested = true;
+                    doc.request_save();
                 }
                 if input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
                     || input.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)
@@ -321,7 +328,7 @@ impl Editors {
         }
         ui.horizontal_wrapped(|ui| {
             if ui.button("保存").clicked() {
-                doc.save_requested = true;
+                doc.request_save();
             }
             ui.label(if doc.dirty() {
                 "未保存"
@@ -340,12 +347,18 @@ impl Editors {
         }
         if doc.closing && doc.kind == DocumentKind::File && doc.dirty() {
             ui.horizontal_wrapped(|ui| {
-                ui.label("文件有未保存的更改");
+                ui.label(if doc.discard {
+                    "已选择放弃；再次编辑或保存可撤销"
+                } else {
+                    "文件有未保存的更改"
+                });
                 if ui.button("保存并关闭").clicked() {
-                    doc.save_requested = true;
+                    doc.request_save();
                 }
                 if ui.button("放弃更改").clicked() {
                     doc.discard = true;
+                    doc.save_requested = false;
+                    ui.ctx().request_repaint();
                 }
                 if ui.button("取消").clicked() {
                     doc.closing = false;
@@ -480,7 +493,7 @@ impl Editors {
             doc.search_from = 0;
             doc.edited();
         }
-        if doc.save_requested || doc.discard {
+        if doc.save_requested {
             ui.ctx().request_repaint();
         }
         if doc.kind == DocumentKind::Note && !doc.blocked && doc.changed_at.is_some() {

@@ -714,3 +714,161 @@ fn lazily_restored_documents_and_read_retries_join_an_ongoing_window_close() {
         assert_eq!(std::fs::read_to_string(beta).unwrap(), "# Beta\n");
     }
 }
+
+fn click_document_action(harness: &mut Harness<'_, App>, content: &str, label: &str) {
+    let editor = harness
+        .query(
+            egui_kittest::kittest::By::new()
+                .label("文档内容")
+                .value(content),
+        )
+        .expect("visible target document")
+        .rect();
+    harness
+        .get_all_by_label(label)
+        .find(|node| {
+            let x = node.rect().center().x;
+            editor.left() <= x && x <= editor.right()
+        })
+        .expect("action in the target document pane")
+        .click();
+    harness.step();
+}
+
+fn provisionally_discarded_split_fixture() -> (tempfile::TempDir, Harness<'static, App>) {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("project");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("alpha.md"), "# Original A\n").unwrap();
+    std::fs::write(root.join("beta.md"), "# Original B\n").unwrap();
+    let mut app = launch(
+        Some(root.clone()),
+        root,
+        directory.path().join("session.json"),
+        directory.path().join("notes.json"),
+    );
+    open_file(&mut app, "alpha.md", "# Original A\n");
+    replace_document(&mut app, "# Draft A\n");
+    open_file(&mut app, "beta.md", "# Original B\n");
+    replace_document(&mut app, "# Draft B\n");
+    let map = app.get_by_label("思维导图").rect();
+    crate::workspace_ui_tests::drag(&mut app, "alpha.md", map.right_center() + vec2(8.0, 0.0));
+    request_close(&mut app);
+    click_document_action(&mut app, "# Draft A\n", "放弃更改");
+    app.run(); // A provisional choice must settle while the other pane awaits confirmation.
+    assert_painted(&app, "已选择放弃；再次编辑或保存可撤销");
+    (directory, app)
+}
+
+#[test]
+fn save_and_close_after_provisional_discard_honors_the_new_save_command() {
+    let _guard = crate::ui_test_support::rendering_guard();
+    let (directory, mut app) = provisionally_discarded_split_fixture();
+    click_document_action(&mut app, "# Draft A\n", "保存并关闭");
+    click_document_action(&mut app, "# Draft B\n", "保存并关闭");
+    wait_for_close_command(&mut app);
+    assert_eq!(
+        std::fs::read_to_string(directory.path().join("project/alpha.md")).unwrap(),
+        "# Draft A\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(directory.path().join("project/beta.md")).unwrap(),
+        "# Draft B\n"
+    );
+}
+
+#[test]
+fn save_button_and_shortcut_revoke_provisional_discard() {
+    let _guard = crate::ui_test_support::rendering_guard();
+    for shortcut in [false, true] {
+        let (directory, mut app) = provisionally_discarded_split_fixture();
+        if shortcut {
+            app.query(
+                egui_kittest::kittest::By::new()
+                    .label("文档内容")
+                    .value("# Draft A\n"),
+            )
+            .unwrap()
+            .click();
+            app.run();
+            app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+            app.step();
+        } else {
+            click_document_action(&mut app, "# Draft A\n", "保存");
+        }
+        click_document_action(&mut app, "# Draft B\n", "保存并关闭");
+        wait_for_close_command(&mut app);
+        assert_eq!(
+            std::fs::read_to_string(directory.path().join("project/alpha.md")).unwrap(),
+            "# Draft A\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(directory.path().join("project/beta.md")).unwrap(),
+            "# Draft B\n"
+        );
+    }
+}
+
+#[test]
+fn editing_and_replace_revoke_provisional_discard_and_require_confirmation() {
+    let _guard = crate::ui_test_support::rendering_guard();
+    for replace_all in [false, true] {
+        let (directory, mut app) = provisionally_discarded_split_fixture();
+        let expected = if replace_all {
+            click_document_action(&mut app, "# Draft A\n", "查找");
+            app.run();
+            app.get_by_label("查找（区分大小写）").click();
+            app.event(egui::Event::Text("Draft".to_owned()));
+            app.run();
+            app.get_by_label("替换").click();
+            app.run();
+            app.get_by_label("替换为").click();
+            app.event(egui::Event::Text("Revised".to_owned()));
+            app.run();
+            app.get_by_label("全部替换").click();
+            app.run();
+            "# Revised A\n"
+        } else {
+            app.query(
+                egui_kittest::kittest::By::new()
+                    .label("文档内容")
+                    .value("# Draft A\n"),
+            )
+            .unwrap()
+            .click();
+            app.run();
+            app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            app.event(egui::Event::Text("# Edited A\n".to_owned()));
+            app.run();
+            "# Edited A\n"
+        };
+        assert!(crate::navigation_ui_tests::has_document(&app, expected));
+        click_document_action(&mut app, "# Draft B\n", "保存并关闭");
+        app.step();
+        assert_eq!(
+            std::fs::read_to_string(directory.path().join("project/beta.md")).unwrap(),
+            "# Draft B\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(directory.path().join("project/alpha.md")).unwrap(),
+            "# Original A\n"
+        );
+        assert!(crate::navigation_ui_tests::has_document(&app, expected));
+        assert!(
+            !app.output()
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .unwrap()
+                .commands
+                .iter()
+                .any(|command| matches!(command, egui::ViewportCommand::Close)),
+            "a newer edit must veto an older discard decision"
+        );
+        click_document_action(&mut app, expected, "保存并关闭");
+        wait_for_close_command(&mut app);
+        assert_eq!(
+            std::fs::read_to_string(directory.path().join("project/alpha.md")).unwrap(),
+            expected
+        );
+    }
+}
