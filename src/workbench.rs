@@ -16,7 +16,10 @@ impl App {
     }
 
     pub(super) fn modal_open(&self) -> bool {
-        self.settings_open || self.directory_open || self.details_open
+        self.settings_open
+            || self.directory_open
+            || self.details_open
+            || self.reassociation.is_open()
     }
 
     pub(super) fn open_settings(&mut self, ctx: &egui::Context) {
@@ -25,6 +28,7 @@ impl App {
         self.menu = None;
         self.directory_open = false;
         self.details_open = false;
+        self.reassociation.close();
         self.settings_open = true;
     }
 
@@ -51,6 +55,7 @@ impl App {
                     self.modal_return_focus = previous_focus;
                     self.directory_open = true;
                     self.quick_open.cancel();
+                    self.reassociation.close();
                     self.menu = None;
                 }
                 if ui
@@ -104,10 +109,16 @@ impl App {
                             self.pending_file = self.selected.clone();
                             ui.close();
                         }
+                        if ui.button("重新关联文件…").clicked() {
+                            self.reassociation.open(self.selected.as_deref());
+                            self.modal_return_focus = previous_focus;
+                            ui.close();
+                        }
                         ui.separator();
                         if ui.button("工作区信息与快捷键").clicked() {
                             self.modal_return_focus = previous_focus;
                             self.details_open = true;
+                            self.reassociation.close();
                             ui.close();
                         }
                     });
@@ -128,9 +139,73 @@ impl App {
                     }
                 });
             });
+            self.navigation_row(ui);
             ui.add_space(4.0);
         });
         response.response.rect.height()
+    }
+
+    fn navigation_row(&mut self, ui: &mut egui::Ui) {
+        let mut request = None;
+        ui.separator();
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(self.navigation.can_back(), egui::Button::new("后退"))
+                .on_hover_text("返回上一个工作区（Alt+←）")
+                .clicked()
+            {
+                request = Some(crate::navigation::Request::Back);
+            }
+            if ui
+                .add_enabled(self.navigation.can_forward(), egui::Button::new("前进"))
+                .on_hover_text("前往下一个工作区（Alt+→）")
+                .clicked()
+            {
+                request = Some(crate::navigation::Request::Forward);
+            }
+            let ancestors: Vec<_> = self.root.ancestors().collect();
+            egui::ScrollArea::horizontal()
+                .id_salt("directory_breadcrumbs")
+                .auto_shrink([false, true])
+                .max_height(ui.spacing().interact_size.y + 10.0)
+                .stick_to_right(true)
+                .show(ui, |ui| {
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                    ui.horizontal(|ui| {
+                        for (index, ancestor) in ancestors.iter().rev().enumerate() {
+                            if index > 0 {
+                                ui.weak("›");
+                            }
+                            let label = ancestor
+                                .file_name()
+                                .unwrap_or(ancestor.as_os_str())
+                                .to_string_lossy();
+                            let current = *ancestor == self.root;
+                            let response = ui
+                                .push_id(ancestor, |ui| {
+                                    ui.add_enabled(!current, egui::Button::new(label))
+                                })
+                                .inner
+                                .on_hover_text(format!(
+                                    "{}：{}",
+                                    if current {
+                                        "当前工作区"
+                                    } else {
+                                        "切换工作区"
+                                    },
+                                    ancestor.display()
+                                ));
+                            if response.clicked() {
+                                request =
+                                    Some(crate::navigation::Request::Open(ancestor.to_path_buf()));
+                            }
+                        }
+                    });
+                });
+        });
+        if let Some(request) = request {
+            self.navigate_root(request);
+        }
     }
 
     pub(super) fn status_bar(
@@ -250,11 +325,8 @@ impl App {
                 ui.horizontal(|ui| {
                     if ui.button("打开文件夹").clicked() || submit {
                         let path = PathBuf::from(expand_tilde(self.path_input.trim()));
-                        if path.is_dir() {
-                            self.change_root(path);
+                        if self.change_root(path) {
                             close = true;
-                        } else {
-                            self.error = Some(format!("{} 不是目录", path.display()));
                         }
                     }
                     if ui.button("取消打开").clicked() {
@@ -291,7 +363,7 @@ impl App {
                         ui.label("Ctrl/Cmd+P 快速打开 · Ctrl/Cmd+, 设置");
                         ui.label("Ctrl/Cmd+O 编辑选中文件 · Ctrl/Cmd+E 备注");
                         ui.label("Ctrl/Cmd+S 保存 · Ctrl/Cmd+F 查找");
-                        ui.label("单击展开目录 · 双击打开 · 空格预览");
+                        ui.label("单击展开目录 · 双击目录设为根 · 右键打开原始目录 · 空格预览");
                     });
                 ui.horizontal(|ui| {
                     if ui.button("复制目录路径").clicked() {

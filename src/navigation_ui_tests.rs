@@ -34,6 +34,8 @@ pub(super) fn fixture_with_picker(
     let notes_file = directory.path().join("notes.json");
     let mut harness = Harness::builder()
         .with_size(vec2(1000.0, 720.0))
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(60)
         .with_context_setup(crate::fonts::install)
         .build_eframe(move |_| {
             let mut app = App::new(root.clone());
@@ -393,5 +395,93 @@ fn quick_open_keeps_the_users_tab_group_and_centers_the_target_when_map_is_shown
     assert_eq!(
         std::fs::read_to_string(directory.path().join("workspace/目标.md")).unwrap(),
         TARGET
+    );
+}
+
+#[test]
+fn double_click_enters_directory_but_files_use_context_actions() {
+    let _render_guard = crate::ui_test_support::rendering_guard();
+    let (directory, mut harness) = fixture_with_files(|root| {
+        std::fs::create_dir(root.join("nested")).unwrap();
+        std::fs::write(root.join("nested/inside.md"), "# Inside\n").unwrap();
+        std::fs::write(root.join("outside.md"), "# Outside\n").unwrap();
+    });
+    let node_position = |h: &Harness<'_, App>, label: &str| {
+        h.output()
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text)
+                    if text.galley.text() == label
+                        && shape.clip_rect.contains_rect(text.visual_bounding_rect()) =>
+                {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .expect("visible map node")
+    };
+    let file = node_position(&harness, "outside.md");
+    harness.hover_at(file);
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            harness.event(egui::Event::PointerButton {
+                pos: file,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+    }
+    harness.run();
+    assert!(harness.query_by_label("文档内容").is_none());
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: file,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    harness.run();
+    harness.get_by_label("打开原始目录");
+    harness.get_by_label("编辑文件…");
+    harness.key_press(Key::Escape);
+    harness.run();
+    // Separate two distinct gestures beyond egui's multi-click interval.
+    harness.run_steps(30);
+    let folder = node_position(&harness, "nested");
+    harness.hover_at(folder);
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            harness.event(egui::Event::PointerButton {
+                pos: folder,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+    }
+    wait_until(&mut harness, "directory rendered as root", |h| {
+        h.output().shapes.iter().any(|shape| {
+            matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.text() == "inside.md")
+        }) && !h.output().shapes.iter().any(|shape| {
+            matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.text() == "outside.md")
+        })
+    });
+    harness.get_by_label("打开").click();
+    harness.run();
+    assert_eq!(
+        harness
+            .get_by_label("文件夹路径")
+            .value()
+            .map(std::path::PathBuf::from),
+        Some(directory.path().join("workspace").join("nested"))
+    );
+    assert_eq!(
+        std::fs::read_to_string(directory.path().join("workspace/outside.md")).unwrap(),
+        "# Outside\n"
     );
 }

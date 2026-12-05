@@ -10,9 +10,12 @@ mod file_io;
 mod file_search;
 mod fonts;
 mod layout;
+mod navigation;
 mod notes;
 mod preview;
 mod quick_open;
+mod reassociation;
+mod relocation;
 mod session;
 mod session_lifecycle;
 #[cfg(test)]
@@ -37,6 +40,11 @@ mod workspace_ui_tests;
 
 #[cfg(test)]
 mod workbench_ui_tests;
+
+#[cfg(test)]
+mod p0_navigation_ui_tests;
+#[cfg(test)]
+mod p0_ui_tests;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -406,11 +414,14 @@ struct PreviewState {
 
 struct App {
     root: PathBuf,
+    navigation: navigation::Navigation,
+    reassociation: reassociation::Dialog,
     path_input: String,
     settings_open: bool,
     directory_open: bool,
     details_open: bool,
     modal_return_focus: Option<egui::Id>,
+    restore_focus_next_frame: bool,
     editor_preferences: settings::EditorPreferences,
     node_count: usize,
     scan_reload_pending: bool,
@@ -501,6 +512,8 @@ impl App {
         self.directory_open = false;
         self.details_open = false;
         self.modal_return_focus = None;
+        self.restore_focus_next_frame = false;
+        self.reassociation.close();
         self.quick_open.cancel();
         self.pending_note = None;
         self.pending_file = None;
@@ -527,10 +540,13 @@ impl App {
         };
         let mut app = Self {
             path_input: root.display().to_string(),
+            navigation: navigation::Navigation::new(root.clone()),
+            reassociation: reassociation::Dialog::default(),
             settings_open: false,
             directory_open: false,
             details_open: false,
             modal_return_focus: None,
+            restore_focus_next_frame: false,
             editor_preferences: preferences.editor,
             node_count: 0,
             scan_reload_pending: false,
@@ -773,23 +789,127 @@ impl App {
 
     fn fit(&mut self, canvas: Rect) {
         let b = self.graph.bounds;
-        let pad = 56.0;
-        let sx = (canvas.width() - pad * 2.0) / b.width().max(1.0);
-        let sy = (canvas.height() - pad * 2.0) / b.height().max(1.0);
+        // Fixed margins can exceed a small pane and collapse its fit to minimum zoom.
+        let padding = canvas.size() * 0.1;
+        let sx = (canvas.width() - padding.x.min(56.0) * 2.0) / b.width().max(1.0);
+        let sy = (canvas.height() - padding.y.min(56.0) * 2.0) / b.height().max(1.0);
         self.zoom = sx.min(sy).clamp(0.12, 2.0);
         self.pan = (canvas.center() - canvas.min) - b.center().to_vec2() * self.zoom;
     }
 
-    fn change_root(&mut self, p: PathBuf) {
+    fn change_root(&mut self, path: PathBuf) -> bool {
+        self.navigate_root(navigation::Request::Open(path))
+    }
+
+    fn navigate_root(&mut self, request: navigation::Request) -> bool {
+        self.scanner.set_opts(self.opts);
+        let scanner = &mut self.scanner;
+        let tree = match self
+            .navigation
+            .navigate(request, |path| scanner.load_root(path))
+        {
+            Ok(Some(tree)) => tree,
+            Ok(None) => return true,
+            Err(error) => {
+                self.error = Some(error);
+                return false;
+            }
+        };
         self.quick_open.cancel();
-        self.root = std::path::absolute(&p).unwrap_or(p);
+        self.root = self.navigation.current().to_owned();
         self.path_input = self.root.display().to_string();
         self.collapsed.clear();
         self.selected = None;
         self.pending_map_target = None;
         self.close_preview();
-        self.reload();
+        self.tree = Some(tree);
+        self.error = None;
+        self.rebuild();
+        self.request_fit = true;
         self.restart_watcher();
+        true
+    }
+
+    fn reassociate_paths(&mut self, old: &Path, new: &Path) -> Result<bool, String> {
+        let prepared_root = match relocation::rebased_path(&self.root, old, new) {
+            Some(path) => Some(
+                self.scanner
+                    .load_root(&path)
+                    .map_err(|error| format!("重新关联失败：工作区目录不可用：{error}"))?,
+            ),
+            None => None,
+        };
+        relocation::reassociate(
+            old,
+            new,
+            &mut self.notes,
+            &mut self.editors,
+            self.workspace.as_mut().expect("workspace outside render"),
+        )
+        .map_err(|error| format!("重新关联失败：{error}"))?;
+        let rebase = |path: &Path| {
+            relocation::rebased_path(path, old, new).unwrap_or_else(|| path.to_owned())
+        };
+        self.navigation.rebase(old, new);
+        if self.root != self.navigation.current() {
+            self.root = self.navigation.current().to_owned();
+            self.path_input = self.root.display().to_string();
+        }
+        self.selected = self.selected.as_deref().map(rebase);
+        self.collapsed = self.collapsed.iter().map(|path| rebase(path)).collect();
+        self.pending_file = self.pending_file.as_deref().map(rebase);
+        self.pending_note = self.pending_note.as_deref().map(rebase);
+        self.pending_map_target = self.pending_map_target.as_deref().map(rebase);
+        if self
+            .preview
+            .path
+            .as_deref()
+            .is_some_and(|path| path.starts_with(old))
+        {
+            self.close_preview();
+        }
+        self.quick_open.cancel();
+        self.menu = None;
+        let root_moved = prepared_root.is_some();
+        if let Some(tree) = prepared_root {
+            self.tree = Some(tree);
+            self.rebuild();
+            self.request_fit = true;
+        }
+        Ok(root_moved)
+    }
+
+    fn poll_filesystem(&mut self, ctx: &egui::Context) {
+        let Some(watcher) = &mut self.watcher else {
+            return;
+        };
+        watcher.attach_context(ctx);
+        let changes = watcher.poll_changes(DEBOUNCE);
+        let pending = watcher.pending();
+        let mut root_moved = false;
+        let mut error = None;
+        for rename in changes.renames {
+            match self.reassociate_paths(&rename.old, &rename.new) {
+                Ok(moved) => root_moved |= moved,
+                Err(message) => {
+                    error.get_or_insert(message);
+                }
+            }
+        }
+        if root_moved {
+            self.restart_watcher();
+        } else {
+            self.apply_dirty(changes.dirty_dirs);
+        }
+        if changes.uncertain_rename && error.is_none() {
+            error = Some("外部移动无法确认，原备注已保留；可在更多中重新关联".to_owned());
+        }
+        if let Some(error) = error {
+            self.error = Some(error);
+        }
+        if pending {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
     }
 
     /// 节点当前在屏幕上的位置（用于展开动画/保持视野）
@@ -839,10 +959,14 @@ impl eframe::App for App {
         let restore_modal_focus = modal_at_start
             && !popup_at_start
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if restore_modal_focus && self.reassociation.is_open() {
+            self.restore_focus_next_frame = true;
+        }
         if restore_modal_focus {
             self.settings_open = false;
             self.directory_open = false;
             self.details_open = false;
+            self.reassociation.close();
             ctx.request_repaint();
         }
         let preferences = self.preferences();
@@ -856,6 +980,8 @@ impl eframe::App for App {
         if self.frames <= 3 {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
+        // Apply confirmed moves before note autosave can write the former path.
+        self.poll_filesystem(&ctx);
         for id in self.editors.poll(&mut self.notes, &ctx) {
             self.workspace
                 .as_mut()
@@ -880,6 +1006,7 @@ impl eframe::App for App {
             self.settings_open = false;
             self.directory_open = false;
             self.details_open = false;
+            self.reassociation.close();
             self.quick_open.cancel();
             if !self.closing_window
                 && let Some(session) = &mut self.session
@@ -923,16 +1050,6 @@ impl eframe::App for App {
                 .as_mut()
                 .expect("workspace outside render")
                 .open(path, editor::DocumentKind::File);
-        }
-
-        // 文件监听
-        if let Some(w) = &mut self.watcher {
-            let dirty = w.poll(DEBOUNCE);
-            let pending = w.pending();
-            self.apply_dirty(dirty);
-            if pending {
-                ctx.request_repaint_after(Duration::from_millis(200));
-            }
         }
 
         // 全屏时系统按钮自动隐藏，左侧不再留白
@@ -1003,9 +1120,49 @@ impl eframe::App for App {
         }
         self.workspace = Some(workspace);
         self.modal_ui(&ctx);
-        if restore_modal_focus && let Some(id) = self.modal_return_focus.take() {
+        let recovering = self.reassociation.is_open();
+        if let Some((old, new)) = self.reassociation.show(&ctx, &self.notes) {
+            let workspace = self.workspace.as_ref().expect("workspace outside render");
+            if !relocation::has_association(&old, &self.notes, &self.editors, workspace) {
+                self.reassociation
+                    .report_error("原路径没有可重新关联的备注或编辑器".to_owned());
+            } else {
+                match self.reassociate_paths(&old, &new) {
+                    Ok(root_moved) => {
+                        if !root_moved {
+                            self.reload();
+                        } else {
+                            self.restart_watcher();
+                        }
+                        self.reassociation.close();
+                    }
+                    Err(error) => self.reassociation.report_error(error),
+                }
+            }
+        }
+        if recovering && !self.reassociation.is_open() {
+            // The modal still owns this frame's focus scope. Restore only once
+            // the next frame has enabled the original editor again.
+            self.restore_focus_next_frame = true;
+            ctx.request_repaint();
+        }
+        if restore_modal_focus
+            && !self.restore_focus_next_frame
+            && let Some(id) = self.modal_return_focus.take()
+        {
             // Disabled TextEdit widgets surrender focus while rendering.
             ctx.memory_mut(|memory| memory.request_focus(id));
+        }
+        if self.restore_focus_next_frame
+            && !modal_at_start
+            && !popup_at_start
+            && !self.modal_open()
+            && !self.closing_window
+        {
+            self.restore_focus_next_frame = false;
+            if let Some(id) = self.modal_return_focus.take() {
+                ctx.memory_mut(|memory| memory.request_focus(id));
+            }
         }
         let preferences = self.preferences();
         if !self.closing_window
@@ -1030,6 +1187,9 @@ impl eframe::App for App {
         }
         if !self.closing_window && !self.modal_open() && !modal_at_start {
             self.context_menu_ui(&ctx, &p);
+        }
+        if let Some(watcher) = &self.watcher {
+            watcher.attach_context(&ctx);
         }
         if popup_at_start
             && !egui::Popup::is_any_open(&ctx)
@@ -1131,11 +1291,10 @@ impl App {
                 && let Some(i) = self.hit(canvas, pp)
             {
                 let node = &self.graph.nodes[i];
-                if matches!(node.kind, Kind::Text | Kind::Code) {
-                    self.pending_file = Some(node.path.clone());
+                if node.is_dir {
+                    let path = node.path.clone();
+                    self.change_root(path);
                     ctx.request_repaint();
-                } else {
-                    open_in_os(&node.path);
                 }
             }
         } else if response.clicked()
@@ -1176,6 +1335,14 @@ impl App {
             return;
         }
         if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft)) {
+            self.navigate_root(navigation::Request::Back);
+            return;
+        }
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowRight)) {
+            self.navigate_root(navigation::Request::Forward);
             return;
         }
         let (space, esc, cmd_y) = ctx.input(|i| {
@@ -1644,7 +1811,7 @@ impl App {
                         if !is_dir && menu_item(ui, pal, "用默认程序打开", "") {
                             action = Some("open");
                         }
-                        if menu_item(ui, pal, "显示所在位置", "") {
+                        if menu_item(ui, pal, "打开原始目录", "") {
                             action = Some("reveal");
                         }
                     });
