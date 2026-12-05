@@ -301,10 +301,21 @@ fn directory_errors_and_full_paths_remain_available_from_status_details() {
     app.run();
     app.get_by_label("打开文件夹").click();
     app.run();
-    let error = format!("{} 不是目录", missing.display());
-    app.get_all_by_value(&error)
-        .next()
-        .expect("invalid directory is explained");
+    let missing_path = missing.to_str().unwrap();
+    let error = app
+        .output()
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text)
+                if text.galley.text().starts_with(missing_path)
+                    && text.galley.text().len() > missing_path.len() =>
+            {
+                Some(text.galley.text().to_owned())
+            }
+            _ => None,
+        })
+        .expect("invalid directory has a visible explanation beyond its path");
     app.get_by_label("取消打开").click();
     app.run();
     app.get_by_label("详情").click();

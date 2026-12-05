@@ -121,6 +121,21 @@ impl Editors {
         }
     }
 
+    pub(crate) fn paths(&self) -> impl Iterator<Item = (&Path, DocumentKind)> + Clone {
+        self.documents
+            .values()
+            .map(|doc| (doc.path.as_path(), doc.kind))
+    }
+
+    /// Called only after reassociation validation and note persistence have succeeded.
+    pub(crate) fn rebase_paths(&mut self, old: &Path, new: &Path) {
+        for doc in self.documents.values_mut() {
+            if let Some(path) = crate::relocation::rebased_path(&doc.path, old, new) {
+                doc.path = path;
+            }
+        }
+    }
+
     pub fn focus_document(&mut self, path: &Path, kind: DocumentKind) {
         if let Some(document) = self
             .documents

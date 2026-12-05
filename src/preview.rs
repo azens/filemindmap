@@ -290,7 +290,7 @@ fn quicklook(path: &Path) -> Result<Data, String> {
 
 fn binary_note(path: &Path, size: u64) -> String {
     format!(
-        "{}\n{}\n\n二进制文件，不做内容预览。\n双击可用系统程序打开。",
+        "{}\n{}\n\n二进制文件，不做内容预览。\n右键可打开原始目录或使用默认程序打开。",
         crate::tree::human_size(size),
         path.display()
     )

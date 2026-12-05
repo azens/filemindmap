@@ -1,7 +1,7 @@
 //! 工作区布局由 egui 管理，所有编辑器都是可停靠的原生面板。
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use eframe::egui;
@@ -200,6 +200,30 @@ impl Workspace {
     pub fn snapshot(&self) -> WorkspaceState {
         WorkspaceState {
             tree: self.tree.clone(),
+        }
+    }
+
+    pub(crate) fn paths(&self) -> impl Iterator<Item = (&Path, DocumentKind)> {
+        self.tree.tiles.iter().filter_map(|(_, tile)| match tile {
+            Tile::Pane(Pane::Editor { path, kind, .. }) => Some((path.as_path(), *kind)),
+            _ => None,
+        })
+    }
+
+    /// Update pane paths in place, retaining every tile, tab, split, and EditorId.
+    pub(crate) fn rebase_paths(&mut self, old: &Path, new: &Path) {
+        let mut changed = false;
+        for (_, tile) in self.tree.tiles.iter_mut() {
+            if let Tile::Pane(Pane::Editor { path, .. }) = tile
+                && let Some(destination) = crate::relocation::rebased_path(path, old, new)
+            {
+                *path = destination;
+                changed = true;
+            }
+        }
+        if changed {
+            self.refresh_titles();
+            self.changed = true;
         }
     }
 
