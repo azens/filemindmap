@@ -584,7 +584,7 @@ mod tests {
         let middle_file = directory.path().join("y.md");
         let final_file = directory.path().join("z.md");
         std::fs::create_dir_all(old_dir.join("sub")).unwrap();
-        std::fs::write(old_dir.join("sub/child.md"), "nested file").unwrap();
+        std::fs::write(old_dir.join("sub").join("child.md"), "nested file").unwrap();
         std::fs::write(&old_file, "independent file").unwrap();
         let store = directory.path().join("notes.json");
         let mut notes = crate::notes::Notes::from_file(store.clone());
@@ -592,7 +592,7 @@ mod tests {
             .set(&old_dir.join("sub"), "subdirectory note".into())
             .unwrap();
         notes
-            .set(&old_dir.join("sub/child.md"), "child note".into())
+            .set(&old_dir.join("sub").join("child.md"), "child note".into())
             .unwrap();
         notes.set(&old_file, "independent note".into()).unwrap();
         let mut events = Vec::new();
@@ -648,15 +648,15 @@ mod tests {
         let saved = crate::notes::Notes::from_file(store);
         assert_eq!(saved.get(&final_dir.join("sub")), Some("subdirectory note"));
         assert_eq!(
-            saved.get(&final_dir.join("sub/child.md")),
+            saved.get(&final_dir.join("sub").join("child.md")),
             Some("child note")
         );
         assert_eq!(saved.get(&final_file), Some("independent note"));
         assert_eq!(saved.get(&old_dir.join("sub")), None);
-        assert_eq!(saved.get(&old_dir.join("sub/child.md")), None);
+        assert_eq!(saved.get(&old_dir.join("sub").join("child.md")), None);
         assert_eq!(saved.get(&old_file), None);
         assert_eq!(
-            std::fs::read_to_string(final_dir.join("sub/child.md")).unwrap(),
+            std::fs::read_to_string(final_dir.join("sub").join("child.md")).unwrap(),
             "nested file"
         );
         assert_eq!(

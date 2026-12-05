@@ -111,12 +111,7 @@ impl Notes {
         self.verify_baseline()?;
         let mut moves = HashMap::new();
         for key in self.map.keys() {
-            if let Ok(suffix) = Path::new(key).strip_prefix(old) {
-                let destination = if suffix.as_os_str().is_empty() {
-                    new.to_owned()
-                } else {
-                    new.join(suffix)
-                };
+            if let Some(destination) = crate::relocation::rebased_path(Path::new(key), old, new) {
                 if moves.contains_key(&destination) {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::AlreadyExists,

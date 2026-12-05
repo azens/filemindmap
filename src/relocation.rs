@@ -156,11 +156,13 @@ fn validate_destination_collision<'a>(
 
 pub(crate) fn rebased_path(path: &Path, old: &Path, new: &Path) -> Option<PathBuf> {
     let suffix = path.strip_prefix(old).ok()?;
-    Some(if suffix.as_os_str().is_empty() {
-        new.to_owned()
-    } else {
-        new.join(suffix)
-    })
+    let mut destination: PathBuf = new.components().collect();
+    for component in suffix.components() {
+        if !matches!(component, Component::CurDir) {
+            destination.push(component.as_os_str());
+        }
+    }
+    Some(destination)
 }
 
 #[cfg(test)]
@@ -836,6 +838,36 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(directory.path().join("sibling.md")).unwrap(),
             "sibling bytes"
+        );
+    }
+
+    #[test]
+    fn legacy_relative_spelling_is_projected_to_a_visible_native_note_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let old = directory.path().join("old");
+        let new = directory.path().join("new");
+        std::fs::create_dir_all(old.join("sub")).unwrap();
+        std::fs::write(old.join("sub").join("child.md"), "document bytes").unwrap();
+        let legacy = old.join("sub/./child.md");
+        let store = directory.path().join("notes.json");
+        let mut notes = Notes::from_file(store.clone());
+        notes.set(&legacy, "legacy note".into()).unwrap();
+        std::fs::rename(&old, &new).unwrap();
+        let mut editors = Editors::new();
+        let mut workspace = Workspace::default();
+        workspace.open(legacy.clone(), DocumentKind::Note);
+
+        reassociate(&old, &new, &mut notes, &mut editors, &mut workspace).unwrap();
+
+        let restored = Notes::from_file(store);
+        assert_eq!(
+            restored.get(&new.join("sub").join("child.md")),
+            Some("legacy note")
+        );
+        assert_eq!(restored.get(&legacy), None);
+        assert_eq!(
+            std::fs::read_to_string(new.join("sub").join("child.md")).unwrap(),
+            "document bytes"
         );
     }
 }
