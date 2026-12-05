@@ -157,10 +157,18 @@ fn validate_destination_collision<'a>(
 pub(crate) fn rebased_path(path: &Path, old: &Path, new: &Path) -> Option<PathBuf> {
     let suffix = path.strip_prefix(old).ok()?;
     let mut destination: PathBuf = new.components().collect();
+    let mut needs_separator = destination.file_name().is_some();
     for component in suffix.components() {
-        if !matches!(component, Component::CurDir) {
-            destination.push(component.as_os_str());
+        if matches!(component, Component::CurDir) {
+            continue;
         }
+        // PathBuf::push would collapse ParentDir on Windows verbatim paths before validation.
+        let raw = destination.as_mut_os_string();
+        if needs_separator {
+            raw.push(std::path::MAIN_SEPARATOR_STR);
+        }
+        raw.push(component.as_os_str());
+        needs_separator = true;
     }
     Some(destination)
 }
@@ -853,6 +861,8 @@ mod tests {
         let mut notes = Notes::from_file(store.clone());
         notes.set(&legacy, "legacy note".into()).unwrap();
         std::fs::rename(&old, &new).unwrap();
+        #[cfg(windows)]
+        let new = std::fs::canonicalize(new).unwrap();
         let mut editors = Editors::new();
         let mut workspace = Workspace::default();
         workspace.open(legacy.clone(), DocumentKind::Note);
@@ -869,5 +879,39 @@ mod tests {
             std::fs::read_to_string(new.join("sub").join("child.md")).unwrap(),
             "document bytes"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn verbatim_destination_cannot_hide_an_escaping_legacy_suffix() {
+        let directory = tempfile::tempdir().unwrap();
+        let old = directory.path().join("old");
+        let new = directory.path().join("new");
+        let sibling = directory.path().join("sibling.md");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(&sibling, "sibling bytes").unwrap();
+        let mut alias = old.as_os_str().to_owned();
+        alias.push(r"\..\sibling.md");
+        let alias = PathBuf::from(alias);
+        let store = directory.path().join("notes.json");
+        let mut notes = Notes::from_file(store.clone());
+        notes.set(&alias, "sibling note".into()).unwrap();
+        let before = std::fs::read(&store).unwrap();
+        std::fs::rename(&old, &new).unwrap();
+        let new = std::fs::canonicalize(new).unwrap();
+        let mut editors = Editors::new();
+        let mut workspace = Workspace::default();
+        workspace.open(alias.clone(), DocumentKind::Note);
+
+        assert_eq!(
+            reassociate(&old, &new, &mut notes, &mut editors, &mut workspace)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+
+        assert_eq!(std::fs::read(&store).unwrap(), before);
+        assert_eq!(Notes::from_file(store).get(&alias), Some("sibling note"));
+        assert_eq!(std::fs::read_to_string(sibling).unwrap(), "sibling bytes");
     }
 }
