@@ -1,5 +1,5 @@
 //! 工作区布局由 egui 管理，所有编辑器都是可停靠的原生面板。
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf};
 
 use eframe::egui;
 use egui_tiles::{
@@ -27,6 +27,7 @@ pub enum MainPane {
 pub struct Workspace {
     tree: Tree<Pane>,
     next_editor: EditorId,
+    titles: HashMap<EditorId, String>,
 }
 
 #[derive(Default)]
@@ -43,6 +44,7 @@ impl Default for Workspace {
         Self {
             tree: Tree::new(egui::Id::unique("workspace"), root, tiles),
             next_editor: 1,
+            titles: HashMap::new(),
         }
     }
 }
@@ -73,6 +75,7 @@ impl Workspace {
             });
         }
         self.tree.make_active(|tile_id, _| tile_id == note);
+        self.refresh_titles();
     }
 
     pub fn close_editor(&mut self, editor: EditorId) {
@@ -82,6 +85,7 @@ impl Workspace {
         });
         if let Some(tile) = tile {
             self.tree.remove_recursively(tile);
+            self.refresh_titles();
         }
     }
 
@@ -101,6 +105,44 @@ impl Workspace {
         });
     }
 
+    fn refresh_titles(&mut self) {
+        let documents: Vec<_> = self
+            .tree
+            .tiles
+            .iter()
+            .filter_map(|(_, tile)| match tile {
+                Tile::Pane(Pane::Editor { id, path, kind }) => Some((*id, path, *kind)),
+                _ => None,
+            })
+            .collect();
+        self.titles.clear();
+        for &(id, path, kind) in &documents {
+            let mut suffix = path.as_path();
+            let mut ancestor = path.parent();
+            while let Some(parent) = ancestor {
+                let candidate = path.strip_prefix(parent).expect("parent is an ancestor");
+                if !documents
+                    .iter()
+                    .any(|&(_, other, _)| other != path && other.ends_with(candidate))
+                {
+                    suffix = candidate;
+                    break;
+                }
+                ancestor = parent.parent();
+            }
+            let name = suffix
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            self.titles.insert(
+                id,
+                match kind {
+                    DocumentKind::Note => format!("备注 · {name}"),
+                    DocumentKind::File => name,
+                },
+            );
+        }
+    }
+
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -109,18 +151,20 @@ impl Workspace {
         let mut behavior = WorkspaceBehavior {
             render,
             output: WorkspaceFrame::default(),
+            titles: &self.titles,
         };
         self.tree.ui(&mut behavior, ui);
         behavior.output
     }
 }
 
-struct WorkspaceBehavior<F> {
+struct WorkspaceBehavior<'a, F> {
     render: F,
     output: WorkspaceFrame,
+    titles: &'a HashMap<EditorId, String>,
 }
 
-impl<F: FnMut(&mut egui::Ui, &mut Pane)> Behavior<Pane> for WorkspaceBehavior<F> {
+impl<F: FnMut(&mut egui::Ui, &mut Pane)> Behavior<Pane> for WorkspaceBehavior<'_, F> {
     fn pane_ui(&mut self, ui: &mut egui::Ui, _: TileId, pane: &mut Pane) -> UiResponse {
         (self.render)(ui, pane);
         UiResponse::None
@@ -130,16 +174,12 @@ impl<F: FnMut(&mut egui::Ui, &mut Pane)> Behavior<Pane> for WorkspaceBehavior<F>
         match pane {
             Pane::Map => "思维导图".into(),
             Pane::Preview => "预览".into(),
-            Pane::Editor { path, kind, .. } => {
-                let name = path
-                    .file_name()
-                    .unwrap_or(path.as_os_str())
-                    .to_string_lossy();
-                match kind {
-                    DocumentKind::Note => format!("备注 · {name}").into(),
-                    DocumentKind::File => name.into_owned().into(),
-                }
-            }
+            Pane::Editor { id, .. } => self
+                .titles
+                .get(id)
+                .expect("document titles refreshed on open and close")
+                .clone()
+                .into(),
         }
     }
 

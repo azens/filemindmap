@@ -50,7 +50,7 @@ fn replace(harness: &mut Harness<'_, App>, old: &str, new: &str) {
     harness.get_by_value(new);
 }
 
-fn drag(harness: &mut Harness<'_, App>, label: &str, destination: Pos2) {
+pub(super) fn drag(harness: &mut Harness<'_, App>, label: &str, destination: Pos2) {
     let start = harness.get_by_label(label).rect().center();
     harness.drag_at(start);
     harness.step();
@@ -68,7 +68,7 @@ fn save(harness: &mut Harness<'_, App>, file: &Path, expected: &str) {
     assert_eq!(std::fs::read_to_string(file).unwrap(), expected);
 }
 
-fn capture<State>(harness: &mut Harness<'_, State>, name: &str) {
+pub(super) fn capture<State>(harness: &mut Harness<'_, State>, name: &str) {
     if let Some(directory) = std::env::var_os("FMM_UI_CAPTURE_DIR") {
         let directory = std::path::PathBuf::from(directory);
         std::fs::create_dir_all(&directory).unwrap();
@@ -474,7 +474,7 @@ fn painted_label_rect<State>(harness: &Harness<'_, State>, label: &str) -> Rect 
         .expect("the label must be actually painted")
 }
 
-fn painted_filename(harness: &Harness<'_, App>, name: &str) -> Rect {
+pub(super) fn painted_filename(harness: &Harness<'_, App>, name: &str) -> Rect {
     let tab = harness.get_by_label(name).rect();
     harness
         .output()
