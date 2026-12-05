@@ -13,6 +13,10 @@ mod layout;
 mod notes;
 mod preview;
 mod quick_open;
+mod session;
+mod session_lifecycle;
+#[cfg(test)]
+mod session_ui_tests;
 mod tree;
 mod watcher;
 mod workspace;
@@ -94,7 +98,20 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             fonts::install(&cc.egui_ctx);
-            let mut app = App::new(root);
+            let root_override = (!args.is_empty()).then(|| root.clone());
+            let mut app = match session::default_path() {
+                Ok(path) => App::with_session(
+                    root_override,
+                    root,
+                    session::SessionStore::new(path),
+                    &cc.egui_ctx,
+                ),
+                Err(error) => {
+                    let mut app = App::new(root);
+                    app.error = Some(format!("工作区配置不可用：{error}"));
+                    app
+                }
+            };
             app.apply_theme(&cc.egui_ctx);
             // 调试：FMM_PREVIEW=/path/to/file 启动即打开预览
             // 调试：FMM_THEME=dark|light|system
@@ -427,6 +444,7 @@ struct App {
     workspace: Option<workspace::Workspace>,
     pending_main_pane: Option<workspace::MainPane>,
     closing_window: bool,
+    session: Option<session_lifecycle::SessionPersistence>,
     notes: Notes,
     menu: Option<CtxMenu>,
     // Note opens are applied before the docking tree is borrowed for rendering.
@@ -435,7 +453,63 @@ struct App {
 }
 
 impl App {
+    fn with_session(
+        root_override: Option<PathBuf>,
+        fallback_root: PathBuf,
+        mut store: session::SessionStore,
+        ctx: &egui::Context,
+    ) -> Self {
+        let (saved, error) = match store.load() {
+            Ok(saved) => (saved, None),
+            Err(error) => (None, Some(error)),
+        };
+        let ui_scale = saved
+            .as_ref()
+            .map_or(ctx.zoom_factor(), |state| state.ui_scale);
+        let restore_layout = root_override.is_none();
+        let initially_dirty = !restore_layout || saved.is_none();
+        let root = root_override
+            .or_else(|| saved.as_ref().map(|state| state.root.clone()))
+            .unwrap_or(fallback_root);
+        let mut app = Self::new(root);
+        if restore_layout && let Some(saved) = saved {
+            app.workspace = Some(workspace::Workspace::restore(saved.workspace));
+        }
+        ctx.set_zoom_factor(ui_scale);
+        let state = session::SessionState {
+            root: app.root.clone(),
+            ui_scale,
+            workspace: app
+                .workspace
+                .as_ref()
+                .expect("workspace outside render")
+                .snapshot(),
+        };
+        app.session = Some(session_lifecycle::SessionPersistence::new(
+            store,
+            state,
+            initially_dirty,
+            error,
+        ));
+        app
+    }
+
+    fn begin_window_close(&mut self, ctx: &egui::Context) {
+        self.quick_open.cancel();
+        self.pending_note = None;
+        self.pending_file = None;
+        self.menu = None;
+        if self.editors.is_empty() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.closing_window = true;
+            self.editors.request_close_all();
+        }
+    }
+
     fn new(root: PathBuf) -> Self {
+        let root = std::path::absolute(&root).unwrap_or(root);
         let opts = ScanOpts::default();
         let mut app = Self {
             path_input: root.display().to_string(),
@@ -465,6 +539,7 @@ impl App {
             workspace: Some(workspace::Workspace::default()),
             pending_main_pane: None,
             closing_window: false,
+            session: None,
             notes: Notes::load(),
             menu: None,
             pending_note: None,
@@ -743,23 +818,38 @@ impl eframe::App for App {
             self.error = Some(error);
             self.closing_window = false;
         }
-        if self.editors.take_close_cancelled() {
+        let close_cancelled = self.editors.take_close_cancelled();
+        if close_cancelled {
             self.closing_window = false;
+            if let Some(session) = &mut self.session {
+                session.cancel_close();
+            }
         }
-        let close_requested = ctx.input(|i| i.viewport().close_requested());
+        let mut close_requested = ctx.input(|i| i.viewport().close_requested());
         if close_requested {
             self.quick_open.cancel();
+            if !self.closing_window
+                && let Some(session) = &mut self.session
+                && !session.prepare_close(
+                    &self.root,
+                    self.workspace.as_ref().expect("workspace outside render"),
+                    ctx.zoom_factor(),
+                )
+            {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                close_requested = false;
+            }
         }
-        if close_requested && !self.editors.is_empty() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.closing_window = true;
-            self.editors.request_close_all();
+        if close_requested {
+            self.begin_window_close(&ctx);
         }
         if self.closing_window && self.editors.is_empty() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.poll_preview(&ctx);
-        self.handle_keys(&ctx);
+        if !self.closing_window {
+            self.handle_keys(&ctx);
+        }
         if let Some(plan) = self.quick_open.ui(&ctx) {
             self.apply_navigation(plan, &ctx);
         }
@@ -801,6 +891,9 @@ impl eframe::App for App {
         };
 
         let toolbar = egui::Panel::top("bar").resizable(false).show(ui, |ui| {
+            if self.closing_window {
+                ui.disable();
+            }
             // 不在这里铺全宽的拖动感应用：egui 的 ui.interact 会抢掉按钮的命中，
             // 表现为整条工具栏点不动。拖窗交给系统标题栏条带。
             ui.add_space(6.0);
@@ -935,6 +1028,17 @@ impl eframe::App for App {
 
             ui.add_space(6.0);
         });
+        if !self.closing_window
+            && let Some(session) = &mut self.session
+            && session.status_ui(
+                ui,
+                &self.root,
+                self.workspace.as_ref().expect("workspace outside render"),
+                ctx.zoom_factor(),
+            )
+        {
+            self.begin_window_close(&ctx);
+        }
         // Panels clip to their previous measured height. Repaint once when wrapping
         // changes it so the newly sized toolbar is fully visible without another input.
         let toolbar_height = toolbar.response.rect.height();
@@ -1017,13 +1121,28 @@ impl eframe::App for App {
             }
         }
         self.workspace = Some(workspace);
+        if !self.closing_window
+            && let Some(session) = &mut self.session
+        {
+            session.observe(
+                &self.root,
+                ctx.zoom_factor(),
+                output.changed || close_cancelled,
+            );
+            session.tick(
+                self.workspace.as_ref().expect("workspace outside render"),
+                &ctx,
+            );
+        }
 
         let dark = ctx.theme() == egui::Theme::Dark;
         let p = palette(dark);
         if self.last_canvas.is_some() {
             self.zoom_bar(&ctx, &p);
         }
-        self.context_menu_ui(&ctx, &p);
+        if !self.closing_window {
+            self.context_menu_ui(&ctx, &p);
+        }
     }
 }
 

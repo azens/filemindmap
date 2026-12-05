@@ -1,5 +1,8 @@
 //! 工作区布局由 egui 管理，所有编辑器都是可停靠的原生面板。
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
 
 use eframe::egui;
 use egui_tiles::{
@@ -8,6 +11,7 @@ use egui_tiles::{
 
 use crate::editor::{DocumentKind, EditorId};
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub enum Pane {
     Map,
     Preview,
@@ -16,6 +20,148 @@ pub enum Pane {
         path: PathBuf,
         kind: DocumentKind,
     },
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct WorkspaceState {
+    tree: Tree<Pane>,
+}
+
+impl<'de> serde::Deserialize<'de> for WorkspaceState {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // Read the serialized tree's private sizing/allocator metadata as well as
+        // its public topology, before allowing egui_tiles to recurse through it.
+        #[derive(serde::Deserialize)]
+        struct State {
+            tree: SavedTree,
+        }
+        #[derive(serde::Deserialize)]
+        struct SavedTree {
+            id: egui::Id,
+            root: Option<TileId>,
+            tiles: SavedTiles,
+            width: Option<f32>,
+            height: Option<f32>,
+        }
+        #[derive(serde::Deserialize)]
+        struct SavedTiles {
+            next_tile_id: u64,
+            tiles: HashMap<TileId, Tile<Pane>>,
+            invisible: HashSet<TileId>,
+        }
+        let saved = State::deserialize(deserializer)?.tree;
+        let invalid = |message| <D::Error as serde::de::Error>::custom(message);
+        if [saved.width, saved.height]
+            .into_iter()
+            .flatten()
+            .any(|n| !n.is_finite() || n < 0.0)
+        {
+            return Err(invalid("invalid workspace dimensions"));
+        }
+        let root = saved
+            .root
+            .ok_or_else(|| invalid("missing workspace root"))?;
+        if saved.tiles.next_tile_id == u64::MAX
+            || saved.tiles.tiles.keys().any(|id| id.0 >= u64::MAX - 1)
+            || saved
+                .tiles
+                .invisible
+                .iter()
+                .any(|id| !saved.tiles.tiles.contains_key(id))
+        {
+            return Err(invalid("invalid workspace tile metadata"));
+        }
+        let mut visited = HashSet::new();
+        let mut pending = vec![(root, 0)];
+        let mut maps = 0;
+        let mut previews = 0;
+        let mut editors = HashSet::new();
+        let mut documents = HashSet::new();
+        while let Some((id, depth)) = pending.pop() {
+            if depth > 128 || !visited.insert(id) {
+                return Err(invalid(
+                    "workspace cycle, shared child, or excessive nesting",
+                ));
+            }
+            let tile = saved
+                .tiles
+                .tiles
+                .get(&id)
+                .ok_or_else(|| invalid("missing workspace tile"))?;
+            match tile {
+                Tile::Pane(Pane::Map) => maps += 1,
+                Tile::Pane(Pane::Preview) => previews += 1,
+                Tile::Pane(Pane::Editor { id, path, kind }) => {
+                    if *id >= u64::MAX - 1
+                        || !editors.insert(*id)
+                        || !documents.insert((path, matches!(kind, DocumentKind::Note)))
+                    {
+                        return Err(invalid("duplicate document or invalid editor identity"));
+                    }
+                }
+                Tile::Container(container) => {
+                    match container {
+                        Container::Tabs(tabs) => {
+                            if tabs
+                                .active
+                                .is_some_and(|active| !tabs.children.contains(&active))
+                            {
+                                return Err(invalid("active workspace tab is not a child"));
+                            }
+                        }
+                        Container::Linear(linear) => {
+                            if linear
+                                .shares
+                                .iter()
+                                .any(|(_, share)| !share.is_finite() || *share < 0.0)
+                                || !linear
+                                    .children
+                                    .iter()
+                                    .map(|id| linear.shares[*id])
+                                    .sum::<f32>()
+                                    .is_finite()
+                            {
+                                return Err(invalid("invalid workspace split shares"));
+                            }
+                        }
+                        Container::Grid(grid) => {
+                            if matches!(grid.layout, egui_tiles::GridLayout::Columns(n) if n == 0 || n > saved.tiles.tiles.len())
+                                || [&grid.col_shares, &grid.row_shares]
+                                    .into_iter()
+                                    .any(|shares| {
+                                        shares
+                                            .iter()
+                                            .any(|share| !share.is_finite() || *share < 0.0)
+                                            || !shares.iter().sum::<f32>().is_finite()
+                                    })
+                            {
+                                return Err(invalid("invalid workspace grid sizing"));
+                            }
+                        }
+                    }
+                    pending.extend(container.children().map(|child| (*child, depth + 1)));
+                }
+            }
+        }
+        if visited.len() != saved.tiles.tiles.len() || maps != 1 || previews != 1 {
+            return Err(invalid(
+                "workspace must contain one connected map and preview",
+            ));
+        }
+        let mut tiles = Tiles::default();
+        for (id, tile) in saved.tiles.tiles {
+            tiles.insert(id, tile);
+        }
+        for id in saved.tiles.invisible {
+            tiles.set_visible(id, false);
+        }
+        // The persisted counter is not trusted; derive it from retained IDs.
+        tiles.recompute_next_tile_id();
+        let mut tree = Tree::new(saved.id, root, tiles);
+        tree.set_width(saved.width.unwrap_or(f32::INFINITY));
+        tree.set_height(saved.height.unwrap_or(f32::INFINITY));
+        Ok(Self { tree })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -28,11 +174,13 @@ pub struct Workspace {
     tree: Tree<Pane>,
     next_editor: EditorId,
     titles: HashMap<EditorId, String>,
+    changed: bool,
 }
 
 #[derive(Default)]
 pub struct WorkspaceFrame {
     pub close: Vec<EditorId>,
+    pub changed: bool,
 }
 
 impl Default for Workspace {
@@ -45,13 +193,45 @@ impl Default for Workspace {
             tree: Tree::new(egui::Id::unique("workspace"), root, tiles),
             next_editor: 1,
             titles: HashMap::new(),
+            changed: false,
         }
     }
 }
 
 impl Workspace {
+    pub fn snapshot(&self) -> WorkspaceState {
+        WorkspaceState {
+            tree: self.tree.clone(),
+        }
+    }
+
+    pub fn restore(state: WorkspaceState) -> Self {
+        let next_editor = state
+            .tree
+            .tiles
+            .iter()
+            .filter_map(|(_, tile)| match tile {
+                Tile::Pane(Pane::Editor { id, .. }) => Some(id + 1),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(1);
+        let mut workspace = Self {
+            tree: state.tree,
+            next_editor,
+            titles: HashMap::new(),
+            changed: false,
+        };
+        workspace.refresh_titles();
+        workspace
+    }
+
     pub fn open(&mut self, path: PathBuf, kind: DocumentKind) {
-        if self.tree.make_active(|_, tile| matches!(tile, Tile::Pane(Pane::Editor { path: p, kind: k, .. }) if p == &path && *k == kind)) {
+        let existing = self.tree.tiles.iter().find_map(|(id, tile)| {
+            matches!(tile, Tile::Pane(Pane::Editor { path: p, kind: k, .. }) if p == &path && *k == kind).then_some(*id)
+        });
+        if let Some(id) = existing {
+            self.activate_tile(id);
             return;
         }
         let sibling =
@@ -74,7 +254,8 @@ impl Workspace {
                 None => tabs,
             });
         }
-        self.tree.make_active(|tile_id, _| tile_id == note);
+        self.activate_tile(note);
+        self.changed = true;
         self.refresh_titles();
     }
 
@@ -86,23 +267,43 @@ impl Workspace {
         if let Some(tile) = tile {
             self.tree.remove_recursively(tile);
             self.refresh_titles();
+            self.changed = true;
         }
     }
 
     pub fn activate_editor(&mut self, editor: EditorId) {
-        self.tree.make_active(
-            |_, tile| matches!(tile, Tile::Pane(Pane::Editor { id, .. }) if *id == editor),
-        );
+        let tile = self.tree.tiles.iter().find_map(|(tile, pane)| {
+            matches!(pane, Tile::Pane(Pane::Editor { id, .. }) if *id == editor).then_some(*tile)
+        });
+        if let Some(tile) = tile {
+            self.activate_tile(tile);
+        }
     }
 
     pub fn activate_main_pane(&mut self, pane: MainPane) {
-        self.tree.make_active(|_, tile| {
+        let tile = self.tree.tiles.iter().find_map(|(id, tile)| {
             matches!(
                 (pane, tile),
                 (MainPane::Map, Tile::Pane(Pane::Map))
                     | (MainPane::Preview, Tile::Pane(Pane::Preview))
             )
+            .then_some(*id)
         });
+        if let Some(tile) = tile {
+            self.activate_tile(tile);
+        }
+    }
+
+    fn activate_tile(&mut self, mut child: TileId) {
+        while let Some(parent) = self.tree.tiles.parent_of(child) {
+            if let Some(Tile::Container(Container::Tabs(tabs))) = self.tree.tiles.get_mut(parent)
+                && tabs.active != Some(child)
+            {
+                tabs.active = Some(child);
+                self.changed = true;
+            }
+            child = parent;
+        }
     }
 
     fn refresh_titles(&mut self) {
@@ -150,7 +351,10 @@ impl Workspace {
     ) -> WorkspaceFrame {
         let mut behavior = WorkspaceBehavior {
             render,
-            output: WorkspaceFrame::default(),
+            output: WorkspaceFrame {
+                changed: std::mem::take(&mut self.changed),
+                ..Default::default()
+            },
             titles: &self.titles,
         };
         self.tree.ui(&mut behavior, ui);
@@ -193,6 +397,10 @@ impl<F: FnMut(&mut egui::Ui, &mut Pane)> Behavior<Pane> for WorkspaceBehavior<'_
         }
         // 保存成功或用户明确放弃修改后，才移除编辑器面板。
         false
+    }
+
+    fn on_edit(&mut self, _: egui_tiles::EditAction) {
+        self.output.changed = true;
     }
 
     fn preview_dragged_panes(&self) -> bool {
@@ -320,5 +528,150 @@ mod tests {
                 .iter()
                 .any(|(_, kind)| *kind == DocumentKind::File)
         );
+    }
+
+    #[test]
+    fn persisted_workspace_rejects_dangling_root_and_preserves_missing_documents() {
+        let directory = tempfile::tempdir().unwrap();
+        let snapshot = directory.path().join("workspace.json");
+        let mut workspace = Workspace::default();
+        workspace.open(directory.path().join("missing.txt"), DocumentKind::File);
+        std::fs::write(
+            &snapshot,
+            serde_json::to_vec(&workspace.snapshot()).unwrap(),
+        )
+        .unwrap();
+        let state: WorkspaceState =
+            serde_json::from_slice(&std::fs::read(&snapshot).unwrap()).unwrap();
+        let restored = Workspace::restore(state);
+        let mut persisted = serde_json::to_value(restored.snapshot()).unwrap();
+        assert!(persisted.to_string().contains("missing.txt"));
+        persisted["tree"]["root"] = serde_json::json!(999999);
+        std::fs::write(&snapshot, serde_json::to_vec(&persisted).unwrap()).unwrap();
+        assert!(
+            serde_json::from_slice::<WorkspaceState>(&std::fs::read(&snapshot).unwrap()).is_err()
+        );
+    }
+
+    #[test]
+    fn persisted_workspace_rejects_corrupt_topology_layout_and_document_identity() {
+        let directory = tempfile::tempdir().unwrap();
+        let snapshot = directory.path().join("corrupt-workspace.json");
+        let mut workspace = Workspace::default();
+        workspace.open(directory.path().join("first.txt"), DocumentKind::File);
+        workspace.open(directory.path().join("second.txt"), DocumentKind::File);
+        let original = serde_json::to_value(workspace.snapshot()).unwrap();
+        let root = original["tree"]["root"].as_u64().unwrap();
+        let root_key = root.to_string();
+        let tiles = original["tree"]["tiles"]["tiles"].as_object().unwrap();
+        let editor_keys: Vec<_> = tiles
+            .iter()
+            .filter(|(_, tile)| tile["Pane"]["Editor"].is_object())
+            .map(|(key, _)| key.clone())
+            .collect();
+        let editor = &editor_keys[0];
+        let other_editor = &editor_keys[1];
+        let tab_key = tiles
+            .iter()
+            .find(|(_, tile)| tile["Container"]["Tabs"].is_object())
+            .map(|(key, _)| key.clone())
+            .unwrap();
+        let mut cases = Vec::new();
+        for id in [u64::MAX, u64::MAX - 1] {
+            let mut value = original.clone();
+            value["tree"]["tiles"]["tiles"][editor]["Pane"]["Editor"]["id"] = id.into();
+            cases.push(("exhausted editor IDs", value));
+        }
+        let mut value = original.clone();
+        value["tree"]["tiles"]["tiles"][other_editor]["Pane"]["Editor"]["id"] =
+            original["tree"]["tiles"]["tiles"][editor]["Pane"]["Editor"]["id"].clone();
+        cases.push(("duplicate editor IDs", value));
+        let mut value = original.clone();
+        value["tree"]["tiles"]["tiles"][other_editor]["Pane"]["Editor"]["path"] =
+            original["tree"]["tiles"]["tiles"][editor]["Pane"]["Editor"]["path"].clone();
+        cases.push(("duplicate document path and kind", value));
+        let mut value = original.clone();
+        value["tree"]["tiles"]["tiles"][&root_key]["Container"]["Linear"]["children"][0] =
+            root.into();
+        cases.push(("cycle", value));
+        let mut value = original.clone();
+        value["tree"]["tiles"]["tiles"][&root_key]["Container"]["Linear"]["children"][0] = original
+            ["tree"]["tiles"]["tiles"][&root_key]["Container"]["Linear"]["children"][1]
+            .clone();
+        cases.push(("shared child", value));
+        let mut value = original.clone();
+        value["tree"]["tiles"]["tiles"][&root_key]["Container"]["Linear"]["children"][0] =
+            999.into();
+        cases.push(("dangling child", value));
+        let mut value = original.clone();
+        value["tree"]["tiles"]["tiles"]["999"] = serde_json::json!({"Pane": "Map"});
+        cases.push(("disconnected tile", value));
+        let mut value = original.clone();
+        value["tree"]["tiles"]["tiles"][editor] = serde_json::json!({"Pane": "Map"});
+        cases.push(("duplicate required main pane", value));
+        let mut value = original.clone();
+        value["tree"]["tiles"]["tiles"][&tab_key]["Container"]["Tabs"]["active"] = root.into();
+        cases.push(("invalid active tab", value));
+        let mut value = original.clone();
+        value["tree"]["width"] = (-1).into();
+        cases.push(("negative dimensions", value));
+        let mut value = original.clone();
+        value["tree"]["tiles"]["tiles"][&root_key]["Container"]["Linear"]["shares"]["shares"] =
+            serde_json::json!({editor: -1.0});
+        cases.push(("negative split share", value));
+        let mut value = original.clone();
+        value["tree"]["tiles"]["invisible"] = serde_json::json!([999]);
+        cases.push(("dangling visibility reference", value));
+        let mut value = original.clone();
+        value["tree"]["height"] = serde_json::json!(f64::MAX);
+        cases.push(("nonfinite decoded dimensions", value));
+        let mut value = original.clone();
+        value["tree"]["tiles"]["tiles"][&root_key]["Container"]["Linear"]["shares"]["shares"] =
+            serde_json::json!({editor: f64::MAX});
+        cases.push(("nonfinite decoded split share", value));
+        let mut value = original.clone();
+        let children =
+            original["tree"]["tiles"]["tiles"][&root_key]["Container"]["Linear"]["children"]
+                .clone();
+        value["tree"]["tiles"]["tiles"][&root_key]["Container"] = serde_json::json!({
+            "Grid": {"children": children, "layout": {"Columns": usize::MAX},
+                "col_shares": [], "row_shares": []}
+        });
+        cases.push(("excessive grid allocation", value));
+        for (case, value) in cases {
+            std::fs::write(&snapshot, serde_json::to_vec(&value).unwrap()).unwrap();
+            assert!(
+                serde_json::from_slice::<WorkspaceState>(&std::fs::read(&snapshot).unwrap())
+                    .is_err(),
+                "accepted {case}"
+            );
+        }
+    }
+
+    #[test]
+    fn workspace_reports_only_effective_layout_changes() {
+        fn frame(workspace: &mut Workspace, context: &egui::Context) -> bool {
+            let mut changed = false;
+            let mut output = context.run_ui(egui::RawInput::default(), |ui| {
+                changed |= workspace.ui(ui, |_, _| {}).changed;
+            });
+            output.textures_delta.clear();
+            changed
+        }
+        let context = egui::Context::default();
+        let mut workspace = Workspace::default();
+        frame(&mut workspace, &context);
+        assert!(!frame(&mut workspace, &context));
+        workspace.open(PathBuf::from("/missing/file.txt"), DocumentKind::File);
+        assert!(frame(&mut workspace, &context));
+        assert!(!frame(&mut workspace, &context));
+        workspace.open(PathBuf::from("/missing/file.txt"), DocumentKind::File);
+        assert!(!frame(&mut workspace, &context));
+        workspace.activate_main_pane(MainPane::Preview);
+        assert!(frame(&mut workspace, &context));
+        workspace.activate_main_pane(MainPane::Preview);
+        assert!(!frame(&mut workspace, &context));
+        workspace.close_editor(999);
+        assert!(!frame(&mut workspace, &context));
     }
 }

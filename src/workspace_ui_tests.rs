@@ -542,3 +542,131 @@ fn preview_open_and_close_returns_to_readable_map_without_losing_document() {
         EDITED,
     );
 }
+
+#[test]
+fn second_app_restores_user_split_sizes_tab_order_and_editable_documents() {
+    let _render_guard = crate::ui_test_support::rendering_guard();
+    let (directory, mut first) = fixture();
+    let root = directory.path().join("workspace");
+    first.state_mut().pending_file = Some(root.join("beta.txt"));
+    first.run();
+    let alpha = first.get_by_label("alpha.txt").rect();
+    drag(&mut first, "beta.txt", alpha.left_center() + vec2(2.0, 0.0));
+    first.get_by_label("alpha.txt").click();
+    first.run();
+    replace(&mut first, ORIGINAL, EDITED);
+    save(&mut first, &root.join("alpha.txt"), EDITED);
+
+    // Resize the actual divider, then split Preview beneath Map by a real drag.
+    let content = first.get_by_value(EDITED).rect();
+    let map = map_content_clip(&first);
+    let divider = egui::pos2((map.right() + content.left()) * 0.5, content.center().y);
+    first.hover_at(divider);
+    first.step();
+    first.drag_at(divider);
+    first.step();
+    first.hover_at(divider - vec2(160.0, 0.0));
+    first.step();
+    first.drop_at(divider - vec2(160.0, 0.0));
+    first.run();
+    assert!(first.get_by_value(EDITED).rect().width() > content.width() + 100.0);
+    let map = map_content_clip(&first);
+    drag(
+        &mut first,
+        "预览",
+        egui::pos2(map.center().x, map.bottom() - 12.0),
+    );
+    assert!(
+        first.get_by_label("预览").rect().top()
+            > first.get_by_label("思维导图").rect().bottom() + 20.0
+    );
+    assert!(
+        first.get_by_label("beta.txt").rect().left()
+            < first.get_by_label("alpha.txt").rect().left()
+    );
+    first.get_by_value(EDITED);
+    assert!(first.query_by_value("beta document\n").is_none());
+    let labels = ["思维导图", "预览", "beta.txt", "alpha.txt"];
+    let tabs_before = labels.map(|label| first.get_by_label(label).rect());
+    let document_before = first.get_by_value(EDITED).rect();
+    let state_file = directory.path().join("saved-workspace.json");
+    std::fs::write(
+        &state_file,
+        serde_json::to_vec(&first.state().workspace.as_ref().unwrap().snapshot()).unwrap(),
+    )
+    .unwrap();
+    drop(first);
+
+    let state: crate::workspace::WorkspaceState =
+        serde_json::from_slice(&std::fs::read(&state_file).unwrap()).unwrap();
+    let notes_file = directory.path().join("notes.json");
+    let restored_root = root.clone();
+    let mut second = Harness::builder()
+        .with_size(vec2(1400.0, 880.0))
+        .with_context_setup(crate::fonts::install)
+        .build_eframe(move |_| {
+            let mut app = App::new(restored_root.clone());
+            app.workspace = Some(crate::workspace::Workspace::restore(state));
+            app.notes = Notes::from_file(notes_file);
+            app.watch_on = false;
+            app.watcher = None;
+            app
+        });
+    second.run();
+    for (label, expected) in labels.into_iter().zip(tabs_before) {
+        let actual = second.get_by_label(label).rect();
+        assert!(
+            (actual.min - expected.min).length() < 1.0,
+            "{label}: {expected:?} -> {actual:?}"
+        );
+        assert!(
+            (actual.size() - expected.size()).length() < 1.0,
+            "{label}: {expected:?} -> {actual:?}"
+        );
+    }
+    let restored_document = second.get_by_value(EDITED).rect();
+    assert!((restored_document.min - document_before.min).length() < 1.0);
+    assert!((restored_document.size() - document_before.size()).length() < 1.0);
+    assert!(second.query_by_value("beta document\n").is_none());
+    replace(
+        &mut second,
+        EDITED,
+        "edited after restoring\nstill independent\n",
+    );
+    save(
+        &mut second,
+        &root.join("alpha.txt"),
+        "edited after restoring\nstill independent\n",
+    );
+    second.get_by_label("beta.txt").click();
+    second.run();
+    assert_eq!(
+        second
+            .get_by_label("文档内容")
+            .accesskit_node()
+            .value()
+            .as_deref(),
+        Some("beta document\n")
+    );
+    std::fs::write(root.join("gamma.txt"), "third document\nnew editor\n").unwrap();
+    second.state_mut().pending_file = Some(root.join("gamma.txt"));
+    second.run();
+    replace(
+        &mut second,
+        "third document\nnew editor\n",
+        "third edited independently\nnew editor\n",
+    );
+    save(
+        &mut second,
+        &root.join("gamma.txt"),
+        "third edited independently\nnew editor\n",
+    );
+    second.get_by_label("alpha.txt").click();
+    second.run();
+    second.get_by_value("edited after restoring\nstill independent\n");
+    assert_eq!(
+        std::fs::read_to_string(root.join("beta.txt")).unwrap(),
+        "beta document\n"
+    );
+    second.check_accessibility();
+}

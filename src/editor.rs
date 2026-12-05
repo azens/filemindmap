@@ -9,7 +9,7 @@ use eframe::egui;
 
 pub type EditorId = u64;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DocumentKind {
     Note,
     File,
@@ -105,6 +105,7 @@ pub struct Editors {
     documents: HashMap<EditorId, Document>,
     last_error: Option<String>,
     close_cancelled: bool,
+    close_all: bool,
 }
 
 impl Editors {
@@ -113,6 +114,7 @@ impl Editors {
             documents: HashMap::new(),
             last_error: None,
             close_cancelled: false,
+            close_all: false,
         }
     }
 
@@ -138,8 +140,12 @@ impl Editors {
     pub fn take_close_cancelled(&mut self) -> bool {
         let cancelled = std::mem::take(&mut self.close_cancelled);
         if cancelled {
+            let close_all = std::mem::take(&mut self.close_all);
             for doc in self.documents.values_mut() {
                 doc.closing = false;
+                if close_all {
+                    doc.discard = false;
+                }
             }
         }
         cancelled
@@ -147,7 +153,8 @@ impl Editors {
 
     pub fn pending_close(&self) -> Option<EditorId> {
         self.documents.iter().find_map(|(&id, doc)| {
-            (doc.closing && doc.kind == DocumentKind::File && doc.dirty()).then_some(id)
+            (doc.closing && !doc.discard && doc.kind == DocumentKind::File && doc.dirty())
+                .then_some(id)
         })
     }
 
@@ -159,6 +166,7 @@ impl Editors {
     }
 
     pub fn request_close_all(&mut self) {
+        self.close_all = true;
         for doc in self.documents.values_mut() {
             doc.closing = true;
             doc.blocked = false;
@@ -235,6 +243,13 @@ impl Editors {
                 && let Some(at) = doc.changed_at
             {
                 ctx.request_repaint_after(DEBOUNCE.saturating_sub(now.duration_since(at)));
+            }
+        }
+        if self.close_all {
+            if self.close_cancelled || closed.len() != self.documents.len() {
+                closed.clear();
+            } else {
+                self.close_all = false;
             }
         }
         for id in &closed {
