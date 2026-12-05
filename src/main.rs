@@ -830,7 +830,15 @@ impl App {
         true
     }
 
-    fn reassociate_paths(&mut self, old: &Path, new: &Path) -> Result<(), String> {
+    fn reassociate_paths(&mut self, old: &Path, new: &Path) -> Result<bool, String> {
+        let prepared_root = match relocation::rebased_path(&self.root, old, new) {
+            Some(path) => Some(
+                self.scanner
+                    .load_root(&path)
+                    .map_err(|error| format!("重新关联失败：工作区目录不可用：{error}"))?,
+            ),
+            None => None,
+        };
         relocation::reassociate(
             old,
             new,
@@ -840,9 +848,7 @@ impl App {
         )
         .map_err(|error| format!("重新关联失败：{error}"))?;
         let rebase = |path: &Path| {
-            path.strip_prefix(old)
-                .map(|suffix| new.join(suffix))
-                .unwrap_or_else(|_| path.to_owned())
+            relocation::rebased_path(path, old, new).unwrap_or_else(|| path.to_owned())
         };
         self.navigation.rebase(old, new);
         if self.root != self.navigation.current() {
@@ -864,7 +870,13 @@ impl App {
         }
         self.quick_open.cancel();
         self.menu = None;
-        Ok(())
+        let root_moved = prepared_root.is_some();
+        if let Some(tree) = prepared_root {
+            self.tree = Some(tree);
+            self.rebuild();
+            self.request_fit = true;
+        }
+        Ok(root_moved)
     }
 
     fn poll_filesystem(&mut self, ctx: &egui::Context) {
@@ -877,16 +889,14 @@ impl App {
         let mut root_moved = false;
         let mut error = None;
         for rename in changes.renames {
-            let moves_root = self.root.starts_with(&rename.old);
             match self.reassociate_paths(&rename.old, &rename.new) {
-                Ok(()) => root_moved |= moves_root,
+                Ok(moved) => root_moved |= moved,
                 Err(message) => {
                     error.get_or_insert(message);
                 }
             }
         }
         if root_moved {
-            self.reload();
             self.restart_watcher();
         } else {
             self.apply_dirty(changes.dirty_dirs);
@@ -1118,9 +1128,12 @@ impl eframe::App for App {
                     .report_error("原路径没有可重新关联的备注或编辑器".to_owned());
             } else {
                 match self.reassociate_paths(&old, &new) {
-                    Ok(()) => {
-                        self.reload();
-                        self.restart_watcher();
+                    Ok(root_moved) => {
+                        if !root_moved {
+                            self.reload();
+                        } else {
+                            self.restart_watcher();
+                        }
                         self.reassociation.close();
                     }
                     Err(error) => self.reassociation.report_error(error),

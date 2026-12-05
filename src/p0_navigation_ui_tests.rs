@@ -140,3 +140,59 @@ fn narrow_two_x_zoom_keeps_navigation_and_reassociation_close_accessible() {
     harness.run();
     assert!(harness.query_by_label("关闭关联").is_none());
 }
+
+#[cfg(unix)]
+#[test]
+fn unreadable_directory_does_not_change_the_root_or_discard_forward_history() {
+    use std::os::unix::fs::PermissionsExt;
+    let _guard = crate::ui_test_support::rendering_guard();
+    let (directory, mut harness) = crate::navigation_ui_tests::fixture_with_picker(
+        |root| {
+            for name in ["first", "second", "denied"] {
+                std::fs::create_dir(root.join(name)).unwrap();
+            }
+        },
+        crate::quick_open::QuickOpen::default(),
+    );
+    let root = directory.path().join("workspace");
+    open_root(&mut harness, &root.join("first"));
+    open_root(&mut harness, &root.join("second"));
+    harness.get_by_label("后退").click();
+    harness.run();
+    let denied = root.join("denied");
+    struct Restore(std::path::PathBuf, std::fs::Permissions);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            std::fs::set_permissions(&self.0, self.1.clone()).unwrap();
+        }
+    }
+    let _restore = Restore(
+        denied.clone(),
+        std::fs::metadata(&denied).unwrap().permissions(),
+    );
+    std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read_dir(&denied).is_ok() {
+        eprintln!(
+            "privileged process bypasses directory permissions; permission case not applicable"
+        );
+        return;
+    }
+    harness.get_by_label("打开").click();
+    harness.run();
+    harness.get_by_label("文件夹路径").click();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.event(egui::Event::Text(denied.display().to_string()));
+    harness.get_by_label("打开文件夹").click();
+    harness.run();
+    assert!(
+        harness.query_by_label("文件夹路径").is_some(),
+        "unreadable destination must report failure"
+    );
+    harness.get_by_label("取消打开").click();
+    harness.run();
+    current(&harness, "first");
+    assert!(!harness.get_by_label("前进").accesskit_node().is_disabled());
+    harness.get_by_label("前进").click();
+    harness.run();
+    current(&harness, "second");
+}

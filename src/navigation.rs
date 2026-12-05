@@ -79,7 +79,11 @@ impl Navigation {
         }
         for entry in &mut self.entries {
             if let Ok(suffix) = entry.strip_prefix(old) {
-                *entry = new.join(suffix);
+                *entry = if suffix.as_os_str().is_empty() {
+                    new.to_owned()
+                } else {
+                    new.join(suffix)
+                };
             }
         }
     }

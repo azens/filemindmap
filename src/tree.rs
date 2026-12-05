@@ -213,10 +213,21 @@ impl Scanner {
         if !meta.is_dir() {
             return Err(format!("{} 不是目录", root.display()));
         }
-        let mut node = self.make(Child::from_metadata(root.to_path_buf(), &meta, false));
         let depth = self.opts.initial_depth;
-        if depth > 1 {
-            self.expand(&mut node, depth - 1);
+        let snapshot = if depth > 1 {
+            Some(scan_children(root, self.opts, None, || false)?)
+        } else {
+            fs::read_dir(root).map_err(|error| format!("{}: {error}", root.display()))?;
+            None
+        };
+        let mut node = self.make(Child::from_metadata(root.to_path_buf(), &meta, false));
+        if let Some((children, omitted)) = snapshot {
+            self.install_children(&mut node, children, omitted);
+            if depth > 2 {
+                for child in node.children.as_mut().expect("children initialized") {
+                    self.expand(child, depth - 2);
+                }
+            }
         }
         Ok(node)
     }
@@ -321,7 +332,8 @@ fn scan_children(
     }
     let read = fs::read_dir(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     let mut children = Vec::new();
-    for entry in read.flatten() {
+    for entry in read {
+        let entry = entry.map_err(|error| format!("{}: {error}", dir.display()))?;
         if cancelled() {
             return Err(String::from("定位已取消"));
         }

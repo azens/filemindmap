@@ -430,8 +430,8 @@ fn manual_reassociation_note_conflict_preserves_both_notes_files_and_the_origina
     let _guard = crate::ui_test_support::rendering_guard();
     const DESTINATION_NOTE: &str = "Destination already owns this note 中文\n";
     let (directory, mut harness) = fixture_with_destination_note(Some(DESTINATION_NOTE));
-    let original = directory.path().join("original-project/alpha.md");
-    let destination = directory.path().join("other-project/alpha.md");
+    let original = directory.path().join("original-project").join("alpha.md");
+    let destination = directory.path().join("other-project").join("alpha.md");
     replace(&mut harness, ORIGINAL, DRAFT);
     let moved = original.with_file_name("moved.md");
     std::fs::rename(&original, &moved).unwrap();
@@ -469,8 +469,8 @@ fn manual_reassociation_note_conflict_preserves_both_notes_files_and_the_origina
 fn closing_or_escaping_manual_association_returns_the_save_shortcut_to_the_original_document() {
     let _guard = crate::ui_test_support::rendering_guard();
     let (directory, mut harness) = fixture();
-    let original = directory.path().join("original-project/alpha.md");
-    let destination = directory.path().join("other-project/alpha.md");
+    let original = directory.path().join("original-project").join("alpha.md");
+    let destination = directory.path().join("other-project").join("alpha.md");
     let mut previous = ORIGINAL;
     for (escape, draft) in [
         (false, DRAFT),
@@ -497,4 +497,56 @@ fn closing_or_escaping_manual_association_returns_the_save_shortcut_to_the_origi
     let notes = Notes::from_file(directory.path().join("notes.json"));
     assert_eq!(notes.get(&original), Some(ORIGINAL_NOTE));
     assert_eq!(notes.get(&destination), None);
+}
+
+#[test]
+fn root_reassociation_rejects_a_file_before_persisting_then_accepts_the_moved_directory() {
+    let _guard = crate::ui_test_support::rendering_guard();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("original-project");
+    let moved = directory.path().join("moved-project");
+    let file = directory.path().join("unrelated.txt");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(&file, "unrelated bytes").unwrap();
+    let store = directory.path().join("notes.json");
+    Notes::from_file(store.clone())
+        .set(&root, "project root note".into())
+        .unwrap();
+    let before = std::fs::read(&store).unwrap();
+    let mut workspace = Workspace::default();
+    workspace.open(root.clone(), DocumentKind::Note);
+    SessionStore::new(directory.path().join("session.json"))
+        .save(&SessionState {
+            root: root.clone(),
+            ui_scale: 1.0,
+            preferences: crate::settings::Preferences {
+                watch_on: false,
+                ..Default::default()
+            },
+            workspace: workspace.snapshot(),
+        })
+        .unwrap();
+    let mut harness = launch(directory.path());
+    std::fs::rename(&root, &moved).unwrap();
+    fill_association(&mut harness, &root, &file);
+    harness.get_by_label("确认重新关联").click();
+    harness.run();
+    assert!(harness.query_by_label("关联原路径").is_some());
+    assert_eq!(std::fs::read(&store).unwrap(), before);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "unrelated bytes");
+    harness.get_by_label("关联目标路径").click();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.event(egui::Event::Text(moved.display().to_string()));
+    harness.get_by_label("确认重新关联").click();
+    harness.run();
+    assert!(harness.query_by_label("关联原路径").is_none());
+    let restored = Notes::from_file(store);
+    assert_eq!(restored.get(&root), None);
+    assert_eq!(restored.get(&moved), Some("project root note"));
+    harness.get_by_label("打开").click();
+    harness.run();
+    assert_eq!(
+        harness.get_by_label("文件夹路径").value().as_deref(),
+        moved.to_str()
+    );
 }

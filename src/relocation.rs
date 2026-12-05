@@ -17,6 +17,9 @@ pub fn reassociate(
     workspace: &mut Workspace,
 ) -> io::Result<()> {
     validate_paths(old, new)?;
+    if !has_association(old, notes, editors, workspace) {
+        return Ok(());
+    }
     for path in notes.paths() {
         if let Some(destination) = rebased_path(path, old, new) {
             association_metadata(&destination)?;
@@ -27,7 +30,7 @@ pub fn reassociate(
             )?;
         }
     }
-    validate_documents(old, new, || editors.paths().chain(workspace.paths()))?;
+    validate_documents(old, new, notes, || editors.paths().chain(workspace.paths()))?;
     notes.rebase(old, new)?;
     editors.rebase_paths(old, new);
     workspace.rebase_paths(old, new);
@@ -106,6 +109,7 @@ fn association_metadata(path: &Path) -> io::Result<std::fs::Metadata> {
 fn validate_documents<'a, I: Iterator<Item = (&'a Path, DocumentKind)>>(
     old: &Path,
     new: &Path,
+    notes: &Notes,
     documents: impl Fn() -> I,
 ) -> io::Result<()> {
     for (source, kind) in documents() {
@@ -120,6 +124,7 @@ fn validate_documents<'a, I: Iterator<Item = (&'a Path, DocumentKind)>>(
             ));
         }
         validate_destination_collision(&destination, old, documents())?;
+        notes.validate_destination(&destination, old)?;
     }
     Ok(())
 }
@@ -277,6 +282,163 @@ mod tests {
         assert_eq!(saved.get(&new.join("child.md")), Some("dirty note 🦀"));
         assert_eq!(saved.get(&file), None);
         assert!(!file.exists());
+    }
+
+    #[test]
+    fn unsaved_note_cannot_overwrite_a_closed_saved_destination_note() {
+        let _guard = crate::ui_test_support::rendering_guard();
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("workspace");
+        std::fs::create_dir(&root).unwrap();
+        let old = root.join("old.md");
+        let new = root.join("new.md");
+        std::fs::write(&old, "file bytes").unwrap();
+        let store = directory.path().join("notes.json");
+        Notes::from_file(store.clone())
+            .set(&new, "closed destination note".into())
+            .unwrap();
+        let mut harness = launch(&root, &old, &store);
+        harness.get_by_label("更多").click();
+        harness.run();
+        harness.get_by_label("备注").click();
+        harness.run();
+        replace(&mut harness, "文档内容", "brand new source draft");
+        assert_eq!(Notes::from_file(store.clone()).get(&old), None);
+        std::fs::rename(&old, &new).unwrap();
+
+        manual_reassociate(&mut harness, &old, &new);
+
+        if let Some(close) = harness.query_by_label("关闭关联") {
+            close.click();
+            harness.run();
+        }
+        assert_content(&harness, "brand new source draft");
+        harness.get_by_label("文档内容").click();
+        harness.run();
+        harness.key_press(Key::Escape);
+        harness.run();
+        let saved = Notes::from_file(store);
+        assert_eq!(saved.get(&new), Some("closed destination note"));
+        assert_eq!(saved.get(&old), Some("brand new source draft"));
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "file bytes");
+        assert!(!old.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unsaved_descendant_note_cannot_reassociate_into_a_closed_note_parent_alias() {
+        let _guard = crate::ui_test_support::rendering_guard();
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("workspace");
+        let old = root.join("old");
+        let new = root.join("new");
+        let alias = directory.path().join("alias");
+        std::fs::create_dir_all(&old).unwrap();
+        let file = old.join("child.md");
+        std::fs::write(&file, "child bytes").unwrap();
+        std::os::unix::fs::symlink(&new, &alias).unwrap();
+        let closed_note = alias.join("child.md");
+        let store = directory.path().join("notes.json");
+        Notes::from_file(store.clone())
+            .set(&closed_note, "closed alias note".into())
+            .unwrap();
+        let mut harness = launch(&root, &file, &store);
+        harness.get_by_label("更多").click();
+        harness.run();
+        harness.get_by_label("备注").click();
+        harness.run();
+        replace(&mut harness, "文档内容", "new descendant draft");
+        assert_eq!(Notes::from_file(store.clone()).get(&file), None);
+        std::fs::rename(&old, &new).unwrap();
+
+        manual_reassociate(&mut harness, &old, &new);
+
+        assert!(
+            harness
+                .query_all_by_label_contains("目标已有备注")
+                .next()
+                .is_some()
+        );
+        harness.get_by_label("关闭关联").click();
+        harness.run();
+        assert_content(&harness, "new descendant draft");
+        harness.get_by_label("文档内容").click();
+        harness.run();
+        harness.key_press(Key::Escape);
+        harness.run();
+        let saved = Notes::from_file(store);
+        assert_eq!(saved.get(&closed_note), Some("closed alias note"));
+        assert_eq!(saved.get(&file), Some("new descendant draft"));
+        assert_eq!(saved.get(&new.join("child.md")), None);
+        assert_eq!(
+            std::fs::read_to_string(new.join("child.md")).unwrap(),
+            "child bytes"
+        );
+        assert!(!old.exists());
+    }
+
+    #[test]
+    fn unsaved_note_reassociation_preserves_paths_and_draft_when_store_baseline_changed() {
+        let _guard = crate::ui_test_support::rendering_guard();
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("workspace");
+        std::fs::create_dir(&root).unwrap();
+        let old = root.join("old.md");
+        let new = root.join("new.md");
+        std::fs::write(&old, "file bytes").unwrap();
+        let store = directory.path().join("notes.json");
+        let mut harness = launch(&root, &old, &store);
+        harness.get_by_label("更多").click();
+        harness.run();
+        harness.get_by_label("备注").click();
+        harness.run();
+        replace(&mut harness, "文档内容", "new source draft");
+        assert_eq!(Notes::from_file(store.clone()).get(&old), None);
+        std::fs::rename(&old, &new).unwrap();
+        let external = b"{\"external.md\":\"externally saved note\"}";
+        std::fs::write(&store, external).unwrap();
+
+        manual_reassociate(&mut harness, &old, &new);
+
+        assert!(
+            harness
+                .query_all_by_label_contains("重新关联失败")
+                .next()
+                .is_some()
+        );
+        assert_eq!(std::fs::read(&store).unwrap(), external);
+        harness.get_by_label("关闭关联").click();
+        harness.run();
+        harness.get_by_label("备注 · old.md");
+        assert_content(&harness, "new source draft");
+        harness.get_by_label("文档内容").click();
+        harness.run();
+        harness.key_press(Key::Escape);
+        harness.run();
+        assert_eq!(std::fs::read(&store).unwrap(), external);
+        assert_content(&harness, "new source draft");
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "file bytes");
+        assert!(!old.exists());
+    }
+
+    #[test]
+    fn unrelated_reassociation_does_not_require_writing_or_repairing_invalid_notes() {
+        let directory = tempfile::tempdir().unwrap();
+        let old = directory.path().join("old.md");
+        let new = directory.path().join("new.md");
+        std::fs::write(&new, "file bytes").unwrap();
+        let store = directory.path().join("notes.json");
+        let invalid = b"{invalid notes";
+        std::fs::write(&store, invalid).unwrap();
+        let mut notes = Notes::from_file(store.clone());
+        let mut editors = Editors::new();
+        let mut workspace = Workspace::default();
+
+        reassociate(&old, &new, &mut notes, &mut editors, &mut workspace).unwrap();
+
+        assert_eq!(std::fs::read(&store).unwrap(), invalid);
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "file bytes");
+        assert!(!old.exists());
     }
 
     #[test]

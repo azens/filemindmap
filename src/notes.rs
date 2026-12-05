@@ -71,6 +71,28 @@ impl Notes {
         Ok(())
     }
 
+    /// Check stored notes even when the migrating document has never been saved.
+    pub(crate) fn validate_destination(
+        &self,
+        destination: &Path,
+        old: &Path,
+    ) -> std::io::Result<()> {
+        let canonical_destination = std::fs::canonicalize(destination).ok();
+        for other in self.paths().filter(|path| !path.starts_with(old)) {
+            if other == destination
+                || canonical_destination.as_ref().is_some_and(|destination| {
+                    std::fs::canonicalize(other).is_ok_and(|path| path == *destination)
+                })
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!("目标已有备注，未覆盖：{}", other.display()),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Persist the entire subtree migration before committing its in-memory association.
     /// The caller validates filesystem types and live editor collisions before this call.
     pub fn rebase(&mut self, old: &Path, new: &Path) -> std::io::Result<()> {
@@ -110,13 +132,8 @@ impl Notes {
         if moves.is_empty() {
             return Ok(());
         }
-        for key in self.map.keys() {
-            if moves.contains_key(Path::new(key)) {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::AlreadyExists,
-                    format!("目标已有备注，未覆盖：{key}"),
-                ));
-            }
+        for destination in moves.keys() {
+            self.validate_destination(destination, old)?;
         }
         for (destination, source) in &moves {
             let text = self.map.remove(source).expect("validated source note");
@@ -223,6 +240,48 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(new.join("child.md")).unwrap(),
             "file bytes"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closed_destination_note_alias_rejects_persisted_subtree_migration_without_rewriting_store() {
+        let directory = tempfile::tempdir().unwrap();
+        let old = directory.path().join("old");
+        let new = directory.path().join("new");
+        let alias = directory.path().join("alias");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("child.md"), "child bytes").unwrap();
+        let store = directory.path().join("notes.json");
+        let mut notes = Notes::from_file(store.clone());
+        notes.set(&old, "source directory note".into()).unwrap();
+        notes
+            .set(&old.join("child.md"), "source child note".into())
+            .unwrap();
+        notes
+            .set(&alias.join("child.md"), "closed alias note".into())
+            .unwrap();
+        std::fs::rename(&old, &new).unwrap();
+        std::os::unix::fs::symlink(&new, &alias).unwrap();
+        let original = std::fs::read(&store).unwrap();
+
+        assert_eq!(
+            notes.rebase(&old, &new).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+
+        assert_eq!(std::fs::read(&store).unwrap(), original);
+        assert_eq!(notes.get(&old), Some("source directory note"));
+        assert_eq!(notes.get(&old.join("child.md")), Some("source child note"));
+        assert_eq!(
+            notes.get(&alias.join("child.md")),
+            Some("closed alias note")
+        );
+        assert_eq!(notes.get(&new), None);
+        assert_eq!(notes.get(&new.join("child.md")), None);
+        assert_eq!(
+            std::fs::read_to_string(new.join("child.md")).unwrap(),
+            "child bytes"
         );
     }
 

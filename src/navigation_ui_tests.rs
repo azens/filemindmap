@@ -474,8 +474,11 @@ fn double_click_enters_directory_but_files_use_context_actions() {
     harness.get_by_label("打开").click();
     harness.run();
     assert_eq!(
-        harness.get_by_label("文件夹路径").value().as_deref(),
-        Some(directory.path().join("workspace/nested").to_str().unwrap())
+        harness
+            .get_by_label("文件夹路径")
+            .value()
+            .map(std::path::PathBuf::from),
+        Some(directory.path().join("workspace").join("nested"))
     );
     assert_eq!(
         std::fs::read_to_string(directory.path().join("workspace/outside.md")).unwrap(),
