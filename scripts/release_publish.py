@@ -57,9 +57,9 @@ def tag_commit(tag):
     return target["sha"]
 
 
-def release(tag):
+def release(tag, *, drafts=False):
     published = api(f"releases/tags/{urllib.parse.quote(tag, safe='')}", missing=True)
-    if published is not None:
+    if published is not None or not drafts:
         return published
     # The tag endpoint omits drafts, including an interrupted publication's staged assets.
     page = 1
@@ -100,9 +100,11 @@ def download(asset, path):
     with path.open("wb") as destination:
         subprocess.run(["gh", "api", "-H", "Accept: application/octet-stream", asset["url"]],
                        stdout=destination, check=True)
+    actual = sha256(path)
     digest = asset.get("digest")
-    if digest and digest != "sha256:" + sha256(path):
+    if digest and digest != "sha256:" + actual:
         raise ValueError(f"Downloaded asset digest mismatch: {path.name}")
+    return actual
 
 
 def source_toml(source, name):
@@ -152,14 +154,16 @@ def prepare():
     print(json.dumps(outputs, indent=2))
 
 
-def collect(directory, tag, publishing):
+def collect(directory, tag, publishing, *, draft_source=None):
     version = tag.removeprefix("v")
     expected = archive_names(version)
     directory.mkdir(parents=True, exist_ok=True)
-    previous = release(tag) if publishing else None
+    previous = release(tag, drafts=draft_source is not None) if publishing else None
+    if previous and previous["draft"] and previous["target_commitish"] != draft_source:
+        raise ValueError("Draft checkpoint belongs to a different source commit")
     if previous:
         assets = uploaded_assets(previous)
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory(prefix=".resume-", dir=directory) as temporary:
             recorded = {}
             if "SHA256SUMS.txt" in assets:
                 checksum_file = Path(temporary) / "SHA256SUMS.txt"
@@ -174,27 +178,29 @@ def collect(directory, tag, publishing):
             for name in sorted(expected & assets.keys()):
                 candidate = directory / name
                 digest = assets[name].get("digest")
-                if candidate.exists():
-                    actual = sha256(candidate)
-                    if digest:
-                        if digest != "sha256:" + actual:
-                            raise ValueError(f"Refusing to replace released archive: {name}")
-                    else:
-                        old = Path(temporary) / name
-                        download(assets[name], old)
-                        if sha256(old) != actual:
-                            raise ValueError(f"Refusing to replace released archive: {name}")
+                local_digest = sha256(candidate) if candidate.exists() else None
+                replacement = None
+                if local_digest is not None and digest == "sha256:" + local_digest:
+                    actual = local_digest
                 else:
-                    download(assets[name], candidate)
-                    actual = sha256(candidate)
+                    if local_digest is not None and digest and not previous["draft"]:
+                        raise ValueError(f"Refusing to replace released archive: {name}")
+                    replacement = Path(temporary) / name
+                    actual = download(assets[name], replacement)
+                    if local_digest is not None and local_digest != actual and not previous["draft"]:
+                        raise ValueError(f"Refusing to replace released archive: {name}")
                 if name in recorded and recorded[name] != actual:
                     raise ValueError(f"Existing release checksum mismatch: {name}")
                 if name not in recorded and not digest:
                     raise ValueError(f"Unverified existing archive: {name}")
+                if replacement is not None and actual != local_digest:
+                    # Only the write-authorized stage can reuse a draft's immutable originals.
+                    os.replace(replacement, candidate)
     subprocess.run(
         [sys.executable, str(Path(__file__).with_name("release.py")), "checksums",
          "--version", version, "--directory", str(directory)], check=True,
     )
+    return previous
 
 
 def publish(directory, tag, source):
@@ -202,10 +208,10 @@ def publish(directory, tag, source):
         raise ValueError("Release tag moved after source validation; refusing publication")
     expected = archive_names(tag.removeprefix("v"))
     original_checksums = (directory / "SHA256SUMS.txt").read_bytes()
-    collect(directory, tag, True)
+    collect(directory, tag, False)
     if (directory / "SHA256SUMS.txt").read_bytes() != original_checksums:
         raise ValueError("Assembled release changed before publication")
-    previous = release(tag)
+    previous = collect(directory, tag, True, draft_source=source)
     if previous is None:
         previous = api("releases", {
             "tag_name": tag, "target_commitish": source, "name": f"FileMindMap {tag}",
@@ -258,13 +264,17 @@ def main():
         subparser.add_argument("--tag", required=True)
         if command == "collect":
             subparser.add_argument("--existing", action="store_true")
+            subparser.add_argument("--draft-source", help="Resume a draft using push-authorized credentials and this exact source SHA")
         else:
             subparser.add_argument("--source", required=True)
     arguments = parser.parse_args()
     if arguments.command == "prepare":
         prepare()
     elif arguments.command == "collect":
-        collect(arguments.directory, arguments.tag, arguments.existing)
+        if arguments.draft_source is not None and not arguments.existing:
+            parser.error("--draft-source requires --existing")
+        collect(arguments.directory, arguments.tag, arguments.existing,
+                draft_source=arguments.draft_source)
     else:
         publish(arguments.directory, arguments.tag, arguments.source)
 
