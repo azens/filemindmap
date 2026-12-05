@@ -644,3 +644,73 @@ fn cancelling_multi_document_exit_reverses_provisional_discard_without_losing_bu
     assert_eq!(std::fs::read_to_string(alpha).unwrap(), "# Original A\n");
     assert_eq!(std::fs::read_to_string(beta).unwrap(), "# Original B\n");
 }
+
+#[test]
+fn lazily_restored_documents_and_read_retries_join_an_ongoing_window_close() {
+    let _guard = crate::ui_test_support::rendering_guard();
+    for missing_before_restore in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let alpha = root.join("alpha.md");
+        let beta = root.join("beta.md");
+        std::fs::write(&alpha, "# Alpha\n").unwrap();
+        std::fs::write(&beta, "# Beta\n").unwrap();
+        let session_file = directory.path().join("session.json");
+        let notes_file = directory.path().join("notes.json");
+        let mut first = launch(
+            Some(root.clone()),
+            root.clone(),
+            session_file.clone(),
+            notes_file.clone(),
+        );
+        open_file(&mut first, "alpha.md", "# Alpha\n");
+        open_file(&mut first, "beta.md", "# Beta\n");
+        let map_tab = first.get_by_label("思维导图").rect();
+        crate::workspace_ui_tests::drag(
+            &mut first,
+            "beta.md",
+            map_tab.right_center() + vec2(8.0, 0.0),
+        );
+        first.get_by_label("思维导图").click();
+        first.run();
+        assert!(crate::navigation_ui_tests::has_document(
+            &first,
+            "# Alpha\n"
+        ));
+        assert!(!crate::navigation_ui_tests::has_document(
+            &first, "# Beta\n"
+        ));
+        request_close(&mut first);
+        wait_for_close_command(&mut first);
+        drop(first);
+        if missing_before_restore {
+            std::fs::remove_file(&beta).unwrap();
+        }
+
+        let mut restored = launch(None, root, session_file, notes_file);
+        assert!(!crate::navigation_ui_tests::has_document(
+            &restored, "# Beta\n"
+        ));
+        replace_document(&mut restored, "# Saved after lazy activation\n");
+        request_close(&mut restored);
+        restored.get_by_label("beta.md").click();
+        restored.run();
+        if missing_before_restore {
+            restored.get_by_label("重试读取");
+            std::fs::write(&beta, "# Beta\n").unwrap();
+            restored.get_by_label("重试读取").click();
+            restored.run();
+        }
+        assert!(crate::navigation_ui_tests::has_document(
+            &restored, "# Beta\n"
+        ));
+        restored.get_by_label("保存并关闭").click();
+        wait_for_close_command(&mut restored);
+        assert_eq!(
+            std::fs::read_to_string(alpha).unwrap(),
+            "# Saved after lazy activation\n"
+        );
+        assert_eq!(std::fs::read_to_string(beta).unwrap(), "# Beta\n");
+    }
+}

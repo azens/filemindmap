@@ -266,16 +266,20 @@ impl Editors {
         kind: DocumentKind,
         notes: &Notes,
     ) {
-        let doc = self
-            .documents
-            .entry(id)
-            .or_insert_with(|| Document::new(path, kind, notes));
+        let closing_all = self.close_all;
+        let doc = self.documents.entry(id).or_insert_with(|| {
+            let mut doc = Document::new(path, kind, notes);
+            doc.closing = closing_all;
+            doc
+        });
         if !doc.loaded {
             if let Some(error) = &doc.error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
             if ui.button("重试读取").clicked() {
+                let closing = doc.closing;
                 *doc = Document::new(path, kind, notes);
+                doc.closing = closing;
             }
             return;
         }
