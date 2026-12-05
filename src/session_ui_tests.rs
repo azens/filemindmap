@@ -23,7 +23,6 @@ fn launch(
                 &cc.egui_ctx,
             );
             app.notes = Notes::from_file(notes_file);
-            app.watch_on = false;
             app.watcher = None;
             app
         });
@@ -53,14 +52,16 @@ fn assert_painted(harness: &Harness<'_, App>, expected: &str) {
     );
 }
 
-fn assert_root(harness: &Harness<'_, App>, root: &Path) {
-    assert!(
-        harness
-            .get_all_by_value(root.to_str().unwrap())
-            .next()
-            .is_some(),
-        "recent root must be displayed in the directory input"
+fn assert_root(harness: &mut Harness<'_, App>, root: &Path) {
+    harness.get_by_label("打开").click();
+    harness.run();
+    assert_eq!(
+        harness.get_by_label("文件夹路径").value().as_deref(),
+        root.to_str(),
+        "the restored directory remains available from its explicit input"
     );
+    harness.get_by_label("取消打开").click();
+    harness.run();
 }
 
 #[test]
@@ -80,16 +81,13 @@ fn relaunch_restores_recent_root_and_interface_scale() {
         session_file.clone(),
         notes_file.clone(),
     );
-    first.get_by_label("界面缩放").click();
-    first.run();
-    first.get_by_label("150%").click();
-    first.run();
+    crate::workbench_ui_tests::set_interface_scale(&mut first, "150%");
     assert_painted(&first, "界面 150%");
     request_close(&mut first);
     drop(first);
 
     let mut restored = launch(None, fallback, session_file, notes_file);
-    assert_root(&restored, &root);
+    assert_root(&mut restored, &root);
     assert_painted(&restored, "界面 150%");
     crate::workspace_ui_tests::capture(&mut restored, "session-restored-root-scale");
 }
@@ -206,10 +204,7 @@ fn running_app_checkpoints_documents_and_scale_without_window_close() {
         notes_file.clone(),
     );
     open_file(&mut first, "draft.md", "# Saved draft\n");
-    first.get_by_label("界面缩放").click();
-    first.run();
-    first.get_by_label("125%").click();
-    first.run();
+    crate::workbench_ui_tests::set_interface_scale(&mut first, "125%");
     std::thread::sleep(std::time::Duration::from_millis(650));
     first.step();
     let stored = SessionStore::new(session_file.clone())
@@ -220,8 +215,8 @@ fn running_app_checkpoints_documents_and_scale_without_window_close() {
     assert_eq!(stored.ui_scale, 1.25);
     drop(first); // No close event: only the running application's checkpoint can restore this.
 
-    let restored = launch(None, fallback, session_file, notes_file);
-    assert_root(&restored, &root);
+    let mut restored = launch(None, fallback, session_file, notes_file);
+    assert_root(&mut restored, &root);
     restored.get_by_label("draft.md");
     assert!(crate::navigation_ui_tests::has_document(
         &restored,
@@ -336,6 +331,7 @@ fn readonly_session_reports_failure_and_explicit_retry_saves_current_view() {
         root: root.clone(),
         ui_scale: 1.0,
         workspace: crate::workspace::Workspace::default().snapshot(),
+        preferences: Default::default(),
     };
     SessionStore::new(session_file.clone())
         .save(&initial)
@@ -357,10 +353,7 @@ fn readonly_session_reports_failure_and_explicit_retry_saves_current_view() {
         app.query_by_label("重试保存工作区").is_none(),
         "unchanged frames must not attempt a write"
     );
-    app.get_by_label("界面缩放").click();
-    app.run();
-    app.get_by_label("80%").click();
-    app.run();
+    crate::workbench_ui_tests::set_interface_scale(&mut app, "80%");
     std::thread::sleep(std::time::Duration::from_millis(650));
     app.run();
     assert_eq!(std::fs::read(&session_file).unwrap(), original);
@@ -397,15 +390,12 @@ fn explicit_directory_uses_fresh_documents_but_retains_global_scale() {
         notes_file.clone(),
     );
     open_file(&mut first, "old.md", "# Previous project\n");
-    first.get_by_label("界面缩放").click();
-    first.run();
-    first.get_by_label("150%").click();
-    first.run();
+    crate::workbench_ui_tests::set_interface_scale(&mut first, "150%");
     request_close(&mut first);
     wait_for_close_command(&mut first);
     drop(first);
-    let app = launch(Some(requested.clone()), previous, session_file, notes_file);
-    assert_root(&app, &requested);
+    let mut app = launch(Some(requested.clone()), previous, session_file, notes_file);
+    assert_root(&mut app, &requested);
     assert!(app.query_by_label("old.md").is_none());
     assert_painted(&app, "界面 150%");
 }
@@ -435,7 +425,7 @@ fn missing_restored_root_and_document_remain_visible_without_creating_files() {
     std::fs::remove_file(&file).unwrap();
     std::fs::remove_dir(&root).unwrap();
     let mut restored = launch(None, fallback, session_file, notes_file);
-    assert_root(&restored, &root);
+    assert_root(&mut restored, &root);
     restored.get_by_label("missing.md");
     restored.get_by_label("重试读取");
     assert!(restored.query_by_label("保存").is_none());
@@ -449,8 +439,7 @@ fn missing_restored_root_and_document_remain_visible_without_creating_files() {
         &restored,
         "# Returned document\n"
     ));
-    restored.get_by_label("重扫").click();
-    restored.run();
+    crate::workbench_ui_tests::more_action(&mut restored, "重扫");
     assert_eq!(
         std::fs::read_to_string(file).unwrap(),
         "# Returned document\n"
@@ -478,20 +467,18 @@ fn actual_relaunch_preserves_docked_file_note_and_high_dpi_controls() {
         notes_file.clone(),
     );
     open_file(&mut first, "README.md", MARKDOWN);
-    first.get_by_label("备注").click();
-    first.run();
+    crate::workbench_ui_tests::more_action(&mut first, "备注");
     replace_document(&mut first, NOTE);
     open_file(&mut first, "build.rs", CODE);
-    first.get_by_label("界面缩放").click();
-    first.run();
-    first.get_by_label("125%").click();
-    first.run();
+    crate::workbench_ui_tests::set_interface_scale(&mut first, "125%");
+    let map_tab_bottom = first.get_by_label("思维导图").rect().bottom();
     let map_clip = first
         .output()
         .shapes
         .iter()
         .find_map(|shape| {
-            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "项目资料")
+            matches!(&shape.shape, egui::Shape::Text(text)
+                if text.galley.text() == "项目资料" && text.visual_bounding_rect().top() >= map_tab_bottom)
                 .then_some(shape.clip_rect)
         })
         .expect("actual painted map clip");
@@ -535,7 +522,7 @@ fn actual_relaunch_preserves_docked_file_note_and_high_dpi_controls() {
     restored.set_size(vec2(800.0, 600.0));
     restored.run();
     let viewport = restored.ctx.content_rect();
-    for control in ["界面缩放", "保存", "查找"] {
+    for control in ["设置", "保存", "查找"] {
         let mut found = false;
         for node in restored.get_all_by_label(control) {
             found = true;
@@ -547,6 +534,21 @@ fn actual_relaunch_preserves_docked_file_note_and_high_dpi_controls() {
         assert!(found, "expected restored control: {control}");
     }
     crate::workspace_ui_tests::capture(&mut restored, "session-restored-narrow-2x");
+    restored
+        .input_mut()
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .native_pixels_per_point = Some(1.0);
+    restored.set_size(vec2(1400.0, 880.0) / restored.ctx.zoom_factor());
+    restored.run();
+    restored.get_by_label("设置").click();
+    restored.run();
+    restored.get_by_label("亮色").click();
+    restored.run();
+    restored.get_by_label("关闭设置").click();
+    restored.run();
+    crate::workspace_ui_tests::capture(&mut restored, "workbench-light-overview");
 }
 
 #[test]
@@ -571,6 +573,8 @@ fn relative_directory_input_checkpoints_an_absolute_workspace_identity() {
         session_file.clone(),
         notes_file.clone(),
     );
+    first.get_by_label("打开").click();
+    first.run();
     first
         .query(
             egui_kittest::kittest::By::new()
@@ -596,8 +600,8 @@ fn relative_directory_input_checkpoints_an_absolute_workspace_identity() {
         "a persisted root must not depend on the next launch cwd"
     );
     drop(first);
-    let restored = launch(None, previous, session_file, notes_file);
-    assert_root(&restored, &requested);
+    let mut restored = launch(None, previous, session_file, notes_file);
+    assert_root(&mut restored, &requested);
     assert!(crate::navigation_ui_tests::has_document(
         &restored,
         "# Cwd-independent document\n"

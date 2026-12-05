@@ -2,7 +2,10 @@
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Key, Modifiers, vec2};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{By, Queryable},
+};
 use tempfile::TempDir;
 
 use crate::{App, notes::Notes};
@@ -142,7 +145,7 @@ fn search_reveals_a_deep_omitted_node_and_its_note_targets_that_file() {
         "located filename must remain readable"
     );
     crate::workspace_ui_tests::capture(&mut harness, "navigation-deep");
-    harness.get_by_label("备注").click();
+    crate::workbench_ui_tests::more_action(&mut harness, "备注");
     wait_until(&mut harness, "selected file note", |harness| {
         has_document(harness, "")
     });
@@ -169,11 +172,33 @@ fn open_result(harness: &mut Harness<'_, App>, query: &str, result: &str, body: 
     harness.key_press_modifiers(Modifiers::COMMAND, Key::P);
     harness.step();
     harness.event(egui::Event::Text(query.to_owned()));
-    wait_until(harness, "matching file result", |harness| {
-        harness
-            .query_by_role_and_label(egui::Role::Button, result)
-            .is_some()
-    });
+    wait_until(
+        harness,
+        "focused query and selected file result",
+        |harness| {
+            // Background document tabs share the result's button role and label.
+            harness
+                .query_by_role(egui::Role::Dialog)
+                .is_some_and(|dialog| {
+                    dialog
+                        .query(
+                            By::new()
+                                .label("搜索工作区文件")
+                                .value(query)
+                                .predicate(|node| node.is_focused()),
+                        )
+                        .is_some()
+                        && dialog
+                            .query(By::new().role(egui::Role::Button).label(result).predicate(
+                                |node| {
+                                    !node.is_disabled()
+                                        && node.toggled() == Some(egui::accesskit::Toggled::True)
+                                },
+                            ))
+                            .is_some()
+                })
+        },
+    );
     harness.key_press(Key::Enter);
     wait_until(harness, &format!("selected document {result}"), |harness| {
         harness.query_by_label("搜索工作区文件").is_none() && has_document(harness, body)
@@ -182,15 +207,54 @@ fn open_result(harness: &mut Harness<'_, App>, query: &str, result: &str, body: 
 
 #[test]
 fn duplicate_names_stay_distinguishable_and_reopening_preserves_unsaved_text() {
+    use crate::file_search::{FileLookup, FileSearch, SearchUpdate};
+
     let _render_guard = crate::ui_test_support::rendering_guard();
     const EDITED: &str = "# 尚未保存的甲文件\n";
-    let (directory, mut harness) = fixture_with_files(|root| {
-        for (parent, body) in [("a-甲", "# A\n"), ("b-乙", "# B\n")] {
-            let folder = root.join(parent);
-            std::fs::create_dir(&folder).unwrap();
-            std::fs::write(folder.join("report.md"), body).unwrap();
+    struct DelayedQueryLookup {
+        search: FileSearch,
+        polls_remaining: u8,
+    }
+
+    impl FileLookup for DelayedQueryLookup {
+        fn query(&mut self, text: &str) -> Result<(), String> {
+            self.search.query(text)?;
+            // Keep existing document tabs visible before fresh results arrive.
+            self.polls_remaining = 3;
+            Ok(())
         }
-    });
+
+        fn reveal(&mut self, path: std::path::PathBuf) -> Result<(), String> {
+            self.search.reveal(path)
+        }
+
+        fn poll(&mut self) -> Option<SearchUpdate> {
+            if self.polls_remaining > 0 {
+                self.polls_remaining -= 1;
+                None
+            } else {
+                self.search.poll()
+            }
+        }
+    }
+
+    let (directory, mut harness) = fixture_with_picker(
+        |root| {
+            for (parent, body) in [("a-甲", "# A\n"), ("b-乙", "# B\n")] {
+                let folder = root.join(parent);
+                std::fs::create_dir(&folder).unwrap();
+                std::fs::write(folder.join("report.md"), body).unwrap();
+            }
+        },
+        crate::quick_open::QuickOpen::with_lookup_factory(|root, opts, ctx| {
+            FileSearch::start(root, opts, ctx).map(|search| {
+                Box::new(DelayedQueryLookup {
+                    search,
+                    polls_remaining: 0,
+                }) as Box<dyn FileLookup>
+            })
+        }),
+    );
     open_result(&mut harness, "a-甲/report", "a-甲/report.md", "# A\n");
     harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
     harness.event(egui::Event::Text(EDITED.to_owned()));
@@ -225,6 +289,8 @@ fn duplicate_names_stay_distinguishable_and_reopening_preserves_unsaved_text() {
         );
     }
     crate::workspace_ui_tests::capture(&mut harness, "navigation-duplicate-tabs");
+    open_result(&mut harness, "a-甲/report", "a-甲/report.md", EDITED);
+    // The already-active tab must not stand in for a fresh picker result either.
     open_result(&mut harness, "a-甲/report", "a-甲/report.md", EDITED);
     assert_eq!(harness.query_all_by_label("a-甲/report.md").count(), 1);
     assert_eq!(harness.query_all_by_label("b-乙/report.md").count(), 1);

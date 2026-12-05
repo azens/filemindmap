@@ -1,11 +1,13 @@
 use std::path::PathBuf;
 
-use crate::workspace::WorkspaceState;
+use crate::{settings::Preferences, workspace::WorkspaceState};
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct SessionState {
     pub root: PathBuf,
     pub ui_scale: f32,
+    #[serde(default)]
+    pub preferences: Preferences,
     pub workspace: WorkspaceState,
 }
 
@@ -66,7 +68,7 @@ impl SessionStore {
         if envelope.version != 1 {
             return Err(format!("Unsupported session version: {}", envelope.version));
         }
-        validate_scale(&envelope.state)?;
+        validate_state(&envelope.state)?;
         self.previous = Some(text);
         Ok(Some(envelope.state))
     }
@@ -133,15 +135,15 @@ impl SessionStore {
     }
 }
 
-fn validate_scale(state: &SessionState) -> Result<(), String> {
+fn validate_state(state: &SessionState) -> Result<(), String> {
     if !state.ui_scale.is_finite() || !(0.8..=2.0).contains(&state.ui_scale) {
         return Err("Invalid session UI scale; expected 0.8 through 2.0".into());
     }
-    Ok(())
+    state.preferences.validate()
 }
 
 fn encode(state: &SessionState) -> Result<String, String> {
-    validate_scale(state)?;
+    validate_state(state)?;
     #[derive(serde::Serialize)]
     struct BorrowedEnvelope<'a> {
         version: u32,
@@ -157,7 +159,105 @@ mod tests {
         SessionState {
             root: root.to_owned(),
             ui_scale: 1.0,
+            preferences: Preferences::default(),
             workspace: crate::workspace::Workspace::default().snapshot(),
+        }
+    }
+
+    #[test]
+    fn legacy_v1_without_preferences_uses_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let state = state(dir.path());
+        SessionStore::new(path.clone()).save(&state).unwrap();
+        let mut legacy: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        legacy["state"]
+            .as_object_mut()
+            .unwrap()
+            .remove("preferences");
+        std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+
+        let loaded = SessionStore::new(path).load().unwrap().unwrap();
+        assert_eq!(loaded.preferences, Preferences::default());
+        assert_eq!(loaded.root, state.root);
+        assert_eq!(loaded.ui_scale, state.ui_scale);
+    }
+
+    #[test]
+    fn nondefault_preferences_roundtrip_through_public_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let mut state = state(dir.path());
+        state.preferences = Preferences {
+            theme: crate::settings::ThemeSel::Dark,
+            watch_on: false,
+            show_hidden: true,
+            max_children: 120,
+            editor: crate::settings::EditorPreferences {
+                wrap: false,
+                font_size: 24.0,
+            },
+        };
+        SessionStore::new(path.clone()).save(&state).unwrap();
+        let loaded = SessionStore::new(path).load().unwrap().unwrap();
+        assert_eq!(loaded.preferences, state.preferences);
+    }
+
+    #[test]
+    fn invalid_incoming_and_outgoing_preferences_preserve_session_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let valid = state(dir.path());
+        let mut store = SessionStore::new(path.clone());
+        store.save(&valid).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        let mut invalid_preferences = Vec::new();
+        for max_children in [3, 121] {
+            invalid_preferences.push(Preferences {
+                max_children,
+                ..Preferences::default()
+            });
+        }
+        for font_size in [9.99, 24.01, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            invalid_preferences.push(Preferences {
+                editor: crate::settings::EditorPreferences {
+                    font_size,
+                    ..Default::default()
+                },
+                ..Preferences::default()
+            });
+        }
+
+        for preferences in invalid_preferences {
+            let invalid = SessionState {
+                preferences,
+                ..valid.clone()
+            };
+            assert!(store.save(&invalid).is_err());
+            assert!(store.backup_and_reset(&invalid).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+
+            let mut incoming: serde_json::Value = serde_json::from_slice(&original).unwrap();
+            incoming["state"]["preferences"] = serde_json::to_value(preferences).unwrap();
+            let incoming_bytes = serde_json::to_vec_pretty(&incoming).unwrap();
+            std::fs::write(&path, &incoming_bytes).unwrap();
+            let mut incoming_store = SessionStore::new(path.clone());
+            assert!(incoming_store.load().is_err());
+            assert!(incoming_store.save(&valid).is_err());
+            assert!(incoming_store.backup_and_reset(&invalid).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), incoming_bytes);
+            let backup = incoming_store.backup_and_reset(&valid).unwrap();
+            assert_eq!(std::fs::read(backup).unwrap(), incoming_bytes);
+            assert_eq!(
+                SessionStore::new(path.clone())
+                    .load()
+                    .unwrap()
+                    .unwrap()
+                    .preferences,
+                valid.preferences,
+            );
+            std::fs::write(&path, &original).unwrap();
         }
     }
 
@@ -338,6 +438,7 @@ mod tests {
         let state = SessionState {
             root: dir.path().join("documents"),
             ui_scale: 1.25,
+            preferences: Preferences::default(),
             workspace: crate::workspace::Workspace::default().snapshot(),
         };
         store.save(&state).unwrap();

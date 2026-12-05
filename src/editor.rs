@@ -30,8 +30,6 @@ struct Document {
     discard: bool,
     blocked: bool,
     initial_focus: bool,
-    wrap: bool,
-    font_size: f32,
     search_open: bool,
     replace_open: bool,
     query: String,
@@ -66,8 +64,6 @@ impl Document {
             discard: false,
             blocked: false,
             initial_focus: true,
-            wrap: true,
-            font_size: 14.0,
             search_open: false,
             replace_open: false,
             query: String::new(),
@@ -272,6 +268,7 @@ impl Editors {
         path: &Path,
         kind: DocumentKind,
         notes: &Notes,
+        preferences: crate::settings::EditorPreferences,
     ) {
         let closing_all = self.close_all;
         let doc = self.documents.entry(id).or_insert_with(|| {
@@ -305,7 +302,7 @@ impl Editors {
         let mut focus_search = false;
         let mut search_selection = None;
         let mut close_requested = false;
-        if owns_focus {
+        if ui.is_enabled() && owns_focus {
             ui.input_mut(|input| {
                 if input.consume_key(egui::Modifiers::COMMAND, egui::Key::F) {
                     doc.search_open = true;
@@ -326,20 +323,15 @@ impl Editors {
         if close_requested {
             ui.ctx().request_repaint();
         }
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("保存").clicked() {
+        ui.horizontal(|ui| {
+            if ui.add(egui::Button::new("保存").frame(false)).clicked() {
                 doc.request_save();
             }
-            ui.label(if doc.dirty() {
+            ui.weak(if doc.dirty() {
                 "未保存"
             } else {
                 "已保存"
             });
-            ui.checkbox(&mut doc.wrap, "自动换行");
-            ui.add_sized(
-                [200.0, ui.spacing().interact_size.y],
-                egui::Slider::new(&mut doc.font_size, 10.0..=24.0).text("字号"),
-            );
             ui.toggle_value(&mut doc.search_open, "查找");
         });
         if let Some(error) = &doc.error {
@@ -423,9 +415,9 @@ impl Editors {
             }
         }
         let theme = if ui.visuals().dark_mode {
-            egui_extras::syntax_highlighting::CodeTheme::dark(doc.font_size)
+            egui_extras::syntax_highlighting::CodeTheme::dark(preferences.font_size)
         } else {
-            egui_extras::syntax_highlighting::CodeTheme::light(doc.font_size)
+            egui_extras::syntax_highlighting::CodeTheme::light(preferences.font_size)
         };
         let language = if doc.kind == DocumentKind::Note {
             "md"
@@ -435,7 +427,7 @@ impl Editors {
                 .and_then(|s| s.to_str())
                 .unwrap_or("txt")
         };
-        let wrap = doc.wrap;
+        let wrap = preferences.wrap;
         let available = ui.available_size().max(egui::vec2(1.0, 1.0));
         let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, width: f32| {
             let mut job = egui_extras::syntax_highlighting::highlight(
@@ -459,7 +451,7 @@ impl Editors {
                         tab: true,
                         ..text_filter
                     })
-                    .font(egui::FontId::monospace(doc.font_size))
+                    .font(egui::FontId::monospace(preferences.font_size))
                     .desired_width((available.x - 8.0).max(1.0))
                     .min_size(egui::vec2(
                         (available.x - 8.0).max(1.0),
@@ -482,7 +474,7 @@ impl Editors {
             })
             .inner;
         *output.response = (*output.response).clone().accessible_name("文档内容");
-        if doc.initial_focus {
+        if doc.initial_focus && ui.is_enabled() {
             if !focus_search {
                 output.response.request_focus();
             }

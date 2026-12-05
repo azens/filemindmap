@@ -124,6 +124,8 @@ fn dirty_file_close_cancel_discard_and_save_preserve_the_chosen_content() {
     assert!(harness.query_by_label("文档内容").is_none());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "original\n");
 
+    harness.get_by_label("更多").click();
+    harness.run();
     harness.get_by_label("编辑文件").click();
     harness.run();
     assert_eq!(
@@ -186,7 +188,6 @@ fn unicode_search_selection_replace_and_save_from_replace_field() {
     let editor = harness.get_by_label("文档内容").rect();
     for label in [
         "保存",
-        "自动换行",
         "查找",
         "查找（区分大小写）",
         "下一个",
@@ -208,12 +209,6 @@ fn unicode_search_selection_replace_and_save_from_replace_field() {
             "{label} overlaps document text"
         );
     }
-    let font_label = painted_text(&harness)
-        .into_iter()
-        .find(|shape| shape.galley.job.text == "字号")
-        .expect("font size label must remain visible in narrow panes")
-        .visual_bounding_rect();
-    assert!(font_label.max.x <= 700.0, "font size toolbar is clipped");
     capture(&mut harness, "editor-unicode-replace");
     harness.get_by_label("替换为").focus();
     harness.run();
@@ -357,6 +352,8 @@ fn clearing_an_open_note_updates_its_visible_buffer_without_changing_the_file() 
     notes.set(&path, "old note 中文\n".to_owned()).unwrap();
     let mut harness = file_app(&root, &path);
     replace_buffer(&mut harness, "unsaved file edit\n");
+    harness.get_by_label("更多").click();
+    harness.run();
     harness.get_by_label("备注").click();
     harness.run();
     assert_eq!(
@@ -430,6 +427,8 @@ fn hidden_note_autosaves_and_failed_close_keeps_buffer_for_retry() {
     notes.set(&path, "previous note".to_owned()).unwrap();
     let mut harness = file_app(&root, &path);
     replace_buffer(&mut harness, "unsaved file buffer\n");
+    harness.get_by_label("更多").click();
+    harness.run();
     harness.get_by_label("备注").click();
     harness.run();
     replace_buffer(&mut harness, "hidden note 中文🦀");

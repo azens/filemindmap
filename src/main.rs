@@ -17,8 +17,11 @@ mod session;
 mod session_lifecycle;
 #[cfg(test)]
 mod session_ui_tests;
+mod settings;
 mod tree;
 mod watcher;
+mod workbench;
+mod workbench_style;
 mod workspace;
 
 #[cfg(test)]
@@ -31,6 +34,9 @@ mod quick_open_ui_tests;
 mod ui_test_support;
 #[cfg(test)]
 mod workspace_ui_tests;
+
+#[cfg(test)]
+mod workbench_ui_tests;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -46,6 +52,7 @@ use layout::{
     PAD_L, PAD_R, branch_color,
 };
 use notes::Notes;
+use settings::ThemeSel;
 use tree::{Kind, ScanOpts, Scanner};
 use watcher::{DEBOUNCE, DirWatcher};
 
@@ -176,23 +183,6 @@ fn open_in_os(path: &Path) {
 }
 
 // ---------------------------------------------------------------- 主题
-
-#[derive(PartialEq, Eq, Clone, Copy)]
-enum ThemeSel {
-    System,
-    Light,
-    Dark,
-}
-
-impl ThemeSel {
-    fn pref(self) -> egui::ThemePreference {
-        match self {
-            ThemeSel::System => egui::ThemePreference::System,
-            ThemeSel::Light => egui::ThemePreference::Light,
-            ThemeSel::Dark => egui::ThemePreference::Dark,
-        }
-    }
-}
 
 struct Palette {
     canvas: Color32,
@@ -417,6 +407,13 @@ struct PreviewState {
 struct App {
     root: PathBuf,
     path_input: String,
+    settings_open: bool,
+    directory_open: bool,
+    details_open: bool,
+    modal_return_focus: Option<egui::Id>,
+    editor_preferences: settings::EditorPreferences,
+    node_count: usize,
+    scan_reload_pending: bool,
     opts: ScanOpts,
     scanner: Scanner,
     tree: Option<tree::Node>,
@@ -471,7 +468,11 @@ impl App {
         let root = root_override
             .or_else(|| saved.as_ref().map(|state| state.root.clone()))
             .unwrap_or(fallback_root);
-        let mut app = Self::new(root);
+        let preferences = saved
+            .as_ref()
+            .map(|state| state.preferences)
+            .unwrap_or_default();
+        let mut app = Self::with_preferences(root, preferences);
         if restore_layout && let Some(saved) = saved {
             app.workspace = Some(workspace::Workspace::restore(saved.workspace));
         }
@@ -479,6 +480,7 @@ impl App {
         let state = session::SessionState {
             root: app.root.clone(),
             ui_scale,
+            preferences,
             workspace: app
                 .workspace
                 .as_ref()
@@ -495,6 +497,10 @@ impl App {
     }
 
     fn begin_window_close(&mut self, ctx: &egui::Context) {
+        self.settings_open = false;
+        self.directory_open = false;
+        self.details_open = false;
+        self.modal_return_focus = None;
         self.quick_open.cancel();
         self.pending_note = None;
         self.pending_file = None;
@@ -509,10 +515,25 @@ impl App {
     }
 
     fn new(root: PathBuf) -> Self {
+        Self::with_preferences(root, settings::Preferences::default())
+    }
+
+    fn with_preferences(root: PathBuf, preferences: settings::Preferences) -> Self {
         let root = std::path::absolute(&root).unwrap_or(root);
-        let opts = ScanOpts::default();
+        let opts = ScanOpts {
+            max_children: preferences.max_children,
+            show_hidden: preferences.show_hidden,
+            ..ScanOpts::default()
+        };
         let mut app = Self {
             path_input: root.display().to_string(),
+            settings_open: false,
+            directory_open: false,
+            details_open: false,
+            modal_return_focus: None,
+            editor_preferences: preferences.editor,
+            node_count: 0,
+            scan_reload_pending: false,
             root,
             opts,
             scanner: Scanner::new(opts),
@@ -531,9 +552,9 @@ impl App {
             map_size: None,
             toolbar_height: 0.0,
             preview: PreviewState::default(),
-            theme: ThemeSel::System,
+            theme: preferences.theme,
             watcher: None,
-            watch_on: true,
+            watch_on: preferences.watch_on,
             editors: editor::Editors::new(),
             quick_open: quick_open::QuickOpen::default(),
             workspace: Some(workspace::Workspace::default()),
@@ -580,6 +601,7 @@ impl App {
     }
 
     fn rebuild(&mut self) {
+        self.node_count = self.tree.as_ref().map(tree::count).unwrap_or(0);
         if let Some(t) = &self.tree {
             self.graph = layout::build(t, &self.collapsed);
         }
@@ -801,6 +823,32 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.frames == 0 {
+            workbench_style::install(&ctx);
+        }
+        let modal_at_start = self.modal_open();
+        let popup_at_start = egui::Popup::is_any_open(&ctx);
+        // Remember focus before pointer-down moves it onto a command button.
+        // Popup/modal interactions must not replace the editor to return to.
+        if !modal_at_start && !popup_at_start && ctx.input(|input| input.pointer.any_pressed()) {
+            self.modal_return_focus = ctx.memory(|memory| memory.focused());
+        }
+        let previous_focus = self
+            .modal_return_focus
+            .or_else(|| ctx.memory(|memory| memory.focused()));
+        let restore_modal_focus = modal_at_start
+            && !popup_at_start
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if restore_modal_focus {
+            self.settings_open = false;
+            self.directory_open = false;
+            self.details_open = false;
+            ctx.request_repaint();
+        }
+        let preferences = self.preferences();
+        if let Some(session) = &mut self.session {
+            session.observe_preferences(preferences);
+        }
         // eframe 会在系统主题变化时把偏好打回 System，这里每帧重申一次
         ctx.set_theme(self.theme.pref());
         // 终端启动的二进制默认不是活跃应用，前几帧主动请求一次焦点
@@ -827,6 +875,11 @@ impl eframe::App for App {
         }
         let mut close_requested = ctx.input(|i| i.viewport().close_requested());
         if close_requested {
+            egui::Popup::close_all(&ctx);
+            self.menu = None;
+            self.settings_open = false;
+            self.directory_open = false;
+            self.details_open = false;
             self.quick_open.cancel();
             if !self.closing_window
                 && let Some(session) = &mut self.session
@@ -847,10 +900,12 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.poll_preview(&ctx);
-        if !self.closing_window {
+        if !self.closing_window && !self.modal_open() && !modal_at_start && !popup_at_start {
             self.handle_keys(&ctx);
         }
-        if let Some(plan) = self.quick_open.ui(&ctx) {
+        if !self.modal_open()
+            && let Some(plan) = self.quick_open.ui(&ctx)
+        {
             self.apply_navigation(plan, &ctx);
         }
         if let Some(path) = self.pending_note.take() {
@@ -885,149 +940,12 @@ impl eframe::App for App {
         // Windows / Linux 保留系统标题栏，不需要留白
         let fullscreen = ctx.input(|i| i.viewport().fullscreen).unwrap_or(false);
         let lead = if cfg!(target_os = "macos") && !fullscreen {
-            78.0
+            78.0 / ctx.zoom_factor()
         } else {
             10.0
         };
 
-        let toolbar = egui::Panel::top("bar").resizable(false).show(ui, |ui| {
-            if self.closing_window {
-                ui.disable();
-            }
-            // 不在这里铺全宽的拖动感应用：egui 的 ui.interact 会抢掉按钮的命中，
-            // 表现为整条工具栏点不动。拖窗交给系统标题栏条带。
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.style_mut().spacing.item_spacing.x = 6.0;
-
-                // 纯占位：让开系统红黄绿，不接收任何指针事件
-                ui.add_space(lead);
-
-                let edit = ui.add(
-                    egui::TextEdit::singleline(&mut self.path_input)
-                        .desired_width((ui.available_width() * 0.35).clamp(120.0, 300.0))
-                        .hint_text("~/some/folder"),
-                );
-                let submitted = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if submitted || ui.small_button("打开").clicked() {
-                    let p = PathBuf::from(expand_tilde(self.path_input.trim()));
-                    if p.is_dir() {
-                        self.change_root(p);
-                    } else {
-                        self.error = Some(format!("{} 不是目录", p.display()));
-                    }
-                }
-                if ui.small_button("重扫").clicked() {
-                    self.reload();
-                }
-                if ui.small_button("收起").clicked() {
-                    self.collapse_all();
-                }
-                if ui.small_button("适配").clicked() {
-                    self.request_fit = true;
-                }
-                if ui
-                    .small_button("备注")
-                    .on_hover_text("打开选中节点的备注（Ctrl/Cmd+E）")
-                    .clicked()
-                    && let Some(path) = self.selected.clone()
-                {
-                    self.pending_note = Some(path);
-                    ctx.request_repaint();
-                }
-                if ui
-                    .small_button("编辑文件")
-                    .on_hover_text("编辑选中文件（Ctrl/Cmd+O）")
-                    .clicked()
-                    && let Some(path) = self.selected.as_ref().filter(|path| path.is_file())
-                {
-                    self.pending_file = Some(path.clone());
-                    ctx.request_repaint();
-                }
-                if ui
-                    .add_enabled(!self.closing_window, egui::Button::new("快速打开").small())
-                    .on_hover_text("按名称或路径打开工作区文件（Ctrl/Cmd+P）")
-                    .clicked()
-                {
-                    self.quick_open.open(&ctx, &self.root, self.opts);
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .selectable_label(self.watch_on, "自动更新")
-                    .on_hover_text("文件变动时自动重扫已展开的目录")
-                    .clicked()
-                {
-                    self.watch_on = !self.watch_on;
-                    self.restart_watcher();
-                }
-
-                ui.style_mut().spacing.button_padding = vec2(8.0, 3.0);
-                let mut changed = false;
-                changed |= ui
-                    .selectable_label(
-                        self.theme == ThemeSel::Dark,
-                        egui::RichText::new("暗色").size(13.0),
-                    )
-                    .on_hover_text("暗色")
-                    .clicked()
-                    .then(|| self.theme = ThemeSel::Dark)
-                    .is_some();
-                changed |= ui
-                    .selectable_label(
-                        self.theme == ThemeSel::Light,
-                        egui::RichText::new("亮色").size(13.0),
-                    )
-                    .on_hover_text("亮色")
-                    .clicked()
-                    .then(|| self.theme = ThemeSel::Light)
-                    .is_some();
-                changed |= ui
-                    .selectable_label(
-                        self.theme == ThemeSel::System,
-                        egui::RichText::new("系统").size(13.0),
-                    )
-                    .on_hover_text("跟随系统")
-                    .clicked()
-                    .then(|| self.theme = ThemeSel::System)
-                    .is_some();
-                if changed {
-                    self.apply_theme(&ctx);
-                }
-                ui.separator();
-
-                let mut opts_changed = false;
-                opts_changed |= ui
-                    .add(egui::Slider::new(&mut self.opts.max_children, 4..=120).prefix("每层 "))
-                    .on_hover_text("每个目录最多列多少项")
-                    .changed();
-                opts_changed |= ui
-                    .checkbox(&mut self.opts.show_hidden, "隐藏文件")
-                    .on_hover_text("包含以 . 开头的文件")
-                    .changed();
-                if opts_changed {
-                    self.reload();
-                }
-                ui.separator();
-                let mut scale = ctx.zoom_factor();
-                egui::ComboBox::from_label("界面缩放")
-                    .selected_text(format!("界面 {:.0}%", scale * 100.0))
-                    .show_ui(ui, |ui| {
-                        for value in [0.8, 1.0, 1.25, 1.5, 2.0] {
-                            ui.selectable_value(
-                                &mut scale,
-                                value,
-                                format!("{:.0}%", value * 100.0),
-                            );
-                        }
-                    });
-                if scale != ctx.zoom_factor() {
-                    ctx.set_zoom_factor(scale);
-                }
-            });
-
-            ui.add_space(6.0);
-        });
+        let toolbar_height = self.command_bar(ui, lead, modal_at_start, previous_focus);
         if !self.closing_window
             && let Some(session) = &mut self.session
             && session.status_ui(
@@ -1041,53 +959,12 @@ impl eframe::App for App {
         }
         // Panels clip to their previous measured height. Repaint once when wrapping
         // changes it so the newly sized toolbar is fully visible without another input.
-        let toolbar_height = toolbar.response.rect.height();
         if (toolbar_height - self.toolbar_height).abs() > 0.5 {
             self.toolbar_height = toolbar_height;
             ctx.request_repaint();
         }
 
-        egui::Panel::bottom("status")
-            .resizable(false)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if let Some(e) = &self.error {
-                        ui.colored_label(Color32::from_rgb(240, 110, 110), e);
-                        return;
-                    }
-                    let dark = ctx.theme() == egui::Theme::Dark;
-                    let dim = if dark {
-                        Color32::from_gray(130)
-                    } else {
-                        Color32::from_gray(110)
-                    };
-                    match self.hover.and_then(|i| self.graph.nodes.get(i)) {
-                        Some(n) => {
-                            ui.label(egui::RichText::new(n.path.display().to_string()).size(11.5));
-                            if n.omitted > 0 {
-                                ui.separator();
-                                ui.label(
-                                    egui::RichText::new(format!("另有 {} 项省略", n.omitted))
-                                        .size(11.5)
-                                        .color(dim),
-                                );
-                            }
-                        }
-                        None => {
-                            let total = self.tree.as_ref().map(tree::count).unwrap_or(0);
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "{} · {} 个节点 · 单击展开一层 / 双击打开 / 空格预览",
-                                    self.root.display(),
-                                    total
-                                ))
-                                .size(11.5)
-                                .color(dim),
-                            );
-                        }
-                    }
-                });
-            });
+        self.status_bar(ui, modal_at_start, previous_focus);
 
         self.last_canvas = None;
         self.hover = None;
@@ -1101,11 +978,15 @@ impl eframe::App for App {
         let output = egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
+                if self.modal_open() || modal_at_start || popup_at_start {
+                    ui.disable();
+                }
                 workspace.ui(ui, |ui, pane| match pane {
                     workspace::Pane::Map => self.map_ui(ui),
                     workspace::Pane::Preview => self.preview_pane_ui(ui),
                     workspace::Pane::Editor { id, path, kind } => {
-                        self.editors.ui(ui, *id, path, *kind, &self.notes)
+                        self.editors
+                            .ui(ui, *id, path, *kind, &self.notes, self.editor_preferences)
                     }
                 })
             })
@@ -1121,9 +1002,16 @@ impl eframe::App for App {
             }
         }
         self.workspace = Some(workspace);
+        self.modal_ui(&ctx);
+        if restore_modal_focus && let Some(id) = self.modal_return_focus.take() {
+            // Disabled TextEdit widgets surrender focus while rendering.
+            ctx.memory_mut(|memory| memory.request_focus(id));
+        }
+        let preferences = self.preferences();
         if !self.closing_window
             && let Some(session) = &mut self.session
         {
+            session.observe_preferences(preferences);
             session.observe(
                 &self.root,
                 ctx.zoom_factor(),
@@ -1137,11 +1025,21 @@ impl eframe::App for App {
 
         let dark = ctx.theme() == egui::Theme::Dark;
         let p = palette(dark);
-        if self.last_canvas.is_some() {
+        if self.last_canvas.is_some() && !self.modal_open() && !modal_at_start && !popup_at_start {
             self.zoom_bar(&ctx, &p);
         }
-        if !self.closing_window {
+        if !self.closing_window && !self.modal_open() && !modal_at_start {
             self.context_menu_ui(&ctx, &p);
+        }
+        if popup_at_start
+            && !egui::Popup::is_any_open(&ctx)
+            && !self.modal_open()
+            && !self.quick_open.is_open()
+            && !self.closing_window
+            && let Some(id) = self.modal_return_focus.take()
+        {
+            ctx.memory_mut(|memory| memory.request_focus(id));
+            ctx.request_repaint();
         }
     }
 }
@@ -1258,6 +1156,10 @@ impl App {
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
+            self.open_settings(ctx);
+            return;
+        }
         if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::P)) {
             if !self.closing_window && !self.quick_open.is_open() {
                 self.quick_open.open(ctx, &self.root, self.opts);
