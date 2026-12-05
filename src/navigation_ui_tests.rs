@@ -58,9 +58,9 @@ pub(super) fn wait_until(
         if Instant::now() >= deadline {
             crate::workspace_ui_tests::capture(harness, "navigation-timeout");
             panic!(
-                "timed out waiting for {description}; query={:?}; document={:?}",
+                "timed out waiting for {description}; query={:?}; documents={:?}",
                 harness.query_by_label("搜索工作区文件"),
-                harness.query_by_label("文档内容")
+                harness.get_all_by_label("文档内容").collect::<Vec<_>>()
             );
         }
         std::thread::sleep(Duration::from_millis(10));

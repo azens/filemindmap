@@ -30,12 +30,7 @@ pub fn atomic_write_text(path: &Path, text: &str, expected: Option<&[u8]>) -> io
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
-    let parent = target
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let mut staged = tempfile::NamedTempFile::new_in(parent)?;
-    staged.write_all(text.as_bytes())?;
+    let staged = stage_text(&target, text)?;
     if let Some(metadata) = metadata {
         #[cfg(unix)]
         {
@@ -65,9 +60,58 @@ pub fn atomic_write_text(path: &Path, text: &str, expected: Option<&[u8]>) -> io
     Ok(())
 }
 
+/// Stage beside the destination and install only if no file or symlink exists there.
+pub fn atomic_create_text(path: &Path, text: &str) -> io::Result<()> {
+    let staged = stage_text(path, text)?;
+    staged.as_file().sync_all()?;
+    staged
+        .persist_noclobber(path)
+        .map_err(|error| error.error)?;
+    Ok(())
+}
+
+fn stage_text(path: &Path, text: &str) -> io::Result<tempfile::NamedTempFile> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+    staged.write_all(text.as_bytes())?;
+    Ok(staged)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exclusive_creation_installs_missing_files_without_replacing_existing_bytes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("session.json");
+        atomic_create_text(&path, "first 🦀").unwrap();
+        let error = atomic_create_text(&path, "must not replace").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&path).unwrap(), "first 🦀".as_bytes());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exclusive_creation_preserves_existing_and_dangling_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("target.txt");
+        fs::write(&target, "external 🦀").unwrap();
+        for name in ["target.txt", "missing.txt"] {
+            let link = directory.path().join(format!("{name}.link"));
+            symlink(name, &link).unwrap();
+            let error = atomic_create_text(&link, "must not replace").unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read_link(&link).unwrap(), Path::new(name));
+            assert_eq!(fs::read(&target).unwrap(), "external 🦀".as_bytes());
+        }
+        assert!(!directory.path().join("missing.txt").exists());
+    }
 
     #[cfg(unix)]
     #[test]

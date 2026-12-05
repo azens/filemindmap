@@ -9,7 +9,7 @@ use eframe::egui;
 
 pub type EditorId = u64;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DocumentKind {
     Note,
     File,
@@ -83,6 +83,13 @@ impl Document {
     fn edited(&mut self) {
         self.changed_at = Some(Instant::now());
         self.blocked = false;
+        self.discard = false;
+    }
+
+    fn request_save(&mut self) {
+        self.discard = false;
+        self.save_requested = true;
+        self.blocked = false;
     }
 
     fn due(&self, now: Instant) -> bool {
@@ -105,6 +112,7 @@ pub struct Editors {
     documents: HashMap<EditorId, Document>,
     last_error: Option<String>,
     close_cancelled: bool,
+    close_all: bool,
 }
 
 impl Editors {
@@ -113,6 +121,7 @@ impl Editors {
             documents: HashMap::new(),
             last_error: None,
             close_cancelled: false,
+            close_all: false,
         }
     }
 
@@ -138,8 +147,12 @@ impl Editors {
     pub fn take_close_cancelled(&mut self) -> bool {
         let cancelled = std::mem::take(&mut self.close_cancelled);
         if cancelled {
+            let close_all = std::mem::take(&mut self.close_all);
             for doc in self.documents.values_mut() {
                 doc.closing = false;
+                if close_all {
+                    doc.discard = false;
+                }
             }
         }
         cancelled
@@ -147,7 +160,8 @@ impl Editors {
 
     pub fn pending_close(&self) -> Option<EditorId> {
         self.documents.iter().find_map(|(&id, doc)| {
-            (doc.closing && doc.kind == DocumentKind::File && doc.dirty()).then_some(id)
+            (doc.closing && !doc.discard && doc.kind == DocumentKind::File && doc.dirty())
+                .then_some(id)
         })
     }
 
@@ -159,6 +173,7 @@ impl Editors {
     }
 
     pub fn request_close_all(&mut self) {
+        self.close_all = true;
         for doc in self.documents.values_mut() {
             doc.closing = true;
             doc.blocked = false;
@@ -237,6 +252,13 @@ impl Editors {
                 ctx.request_repaint_after(DEBOUNCE.saturating_sub(now.duration_since(at)));
             }
         }
+        if self.close_all {
+            if self.close_cancelled || closed.len() != self.documents.len() {
+                closed.clear();
+            } else {
+                self.close_all = false;
+            }
+        }
         for id in &closed {
             self.documents.remove(id);
         }
@@ -251,16 +273,20 @@ impl Editors {
         kind: DocumentKind,
         notes: &Notes,
     ) {
-        let doc = self
-            .documents
-            .entry(id)
-            .or_insert_with(|| Document::new(path, kind, notes));
+        let closing_all = self.close_all;
+        let doc = self.documents.entry(id).or_insert_with(|| {
+            let mut doc = Document::new(path, kind, notes);
+            doc.closing = closing_all;
+            doc
+        });
         if !doc.loaded {
             if let Some(error) = &doc.error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
             if ui.button("重试读取").clicked() {
+                let closing = doc.closing;
                 *doc = Document::new(path, kind, notes);
+                doc.closing = closing;
             }
             return;
         }
@@ -286,7 +312,7 @@ impl Editors {
                     focus_search = true;
                 }
                 if input.consume_key(egui::Modifiers::COMMAND, egui::Key::S) {
-                    doc.save_requested = true;
+                    doc.request_save();
                 }
                 if input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
                     || input.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)
@@ -302,7 +328,7 @@ impl Editors {
         }
         ui.horizontal_wrapped(|ui| {
             if ui.button("保存").clicked() {
-                doc.save_requested = true;
+                doc.request_save();
             }
             ui.label(if doc.dirty() {
                 "未保存"
@@ -321,12 +347,18 @@ impl Editors {
         }
         if doc.closing && doc.kind == DocumentKind::File && doc.dirty() {
             ui.horizontal_wrapped(|ui| {
-                ui.label("文件有未保存的更改");
+                ui.label(if doc.discard {
+                    "已选择放弃；再次编辑或保存可撤销"
+                } else {
+                    "文件有未保存的更改"
+                });
                 if ui.button("保存并关闭").clicked() {
-                    doc.save_requested = true;
+                    doc.request_save();
                 }
                 if ui.button("放弃更改").clicked() {
                     doc.discard = true;
+                    doc.save_requested = false;
+                    ui.ctx().request_repaint();
                 }
                 if ui.button("取消").clicked() {
                     doc.closing = false;
@@ -461,7 +493,7 @@ impl Editors {
             doc.search_from = 0;
             doc.edited();
         }
-        if doc.save_requested || doc.discard {
+        if doc.save_requested {
             ui.ctx().request_repaint();
         }
         if doc.kind == DocumentKind::Note && !doc.blocked && doc.changed_at.is_some() {
