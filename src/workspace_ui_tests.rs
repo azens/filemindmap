@@ -248,7 +248,7 @@ fn resized_and_scaled_workspace_keeps_named_editor_controls_inside_pane() {
             pane.expand(1.0).contains_rect(editor),
             "document editor escapes pane at {width}x{height}, ppp={ppp}"
         );
-        for label in ["保存", "自动换行", "字号", "查找"] {
+        for label in ["保存", "查找"] {
             for control in harness.get_all_by_label(label) {
                 let control = control.rect();
                 assert!(
@@ -263,10 +263,7 @@ fn resized_and_scaled_workspace_keeps_named_editor_controls_inside_pane() {
             &format!("workspace-{width:.0}x{height:.0}-ppp{ppp}"),
         );
     }
-    harness.get_by_label("界面缩放").click();
-    harness.run();
-    harness.get_by_label("125%").click();
-    harness.run();
+    crate::workbench_ui_tests::set_interface_scale(&mut harness, "125%");
     harness.get_by_value(ORIGINAL);
     replace(&mut harness, ORIGINAL, EDITED);
     save(
@@ -332,12 +329,14 @@ fn dragging_divider_resizes_visible_content_and_preserves_document_undo() {
 }
 
 fn map_content_clip(harness: &Harness<'_, App>) -> Rect {
+    let tab_bottom = harness.get_by_label("思维导图").rect().bottom();
     harness
         .output()
         .shapes
         .iter()
         .find_map(|clipped| {
-            matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text() == "workspace")
+            matches!(&clipped.shape, egui::Shape::Text(text)
+                if text.galley.text() == "workspace" && text.visual_bounding_rect().top() >= tab_bottom)
                 .then_some(clipped.clip_rect)
         })
         .expect("the actual painted map content remains visible")
@@ -366,7 +365,7 @@ fn fresh_and_transitioned_two_x_toolbar_render_identically() {
     let transitioned_image = transitioned
         .render()
         .expect("render transitioned 2x toolbar");
-    for label in ["保存", "自动换行", "字号", "查找", "界面缩放"] {
+    for label in ["保存", "查找", "设置", "更多"] {
         let fresh_controls: Vec<_> = fresh.get_all_by_label(label).collect();
         let transitioned_controls: Vec<_> = transitioned.get_all_by_label(label).collect();
         assert_eq!(fresh_controls.len(), transitioned_controls.len());
@@ -412,7 +411,7 @@ fn workspace_toolbar_glyphs_match_isolated_editor_at_same_coordinates() {
         .filter(|clip| clip.contains(document.center()) && clip.contains(save.center()))
         .min_by(|a, b| a.area().total_cmp(&b.area()))
         .expect("the document and toolbar share their actual pane clip");
-    let labels = ["已保存", "自动换行", "字号", "查找"];
+    let labels = ["已保存", "查找"];
     let glyphs: Vec<_> = labels
         .into_iter()
         .map(|label| (label, painted_label_rect(&workspace, label)))
@@ -430,13 +429,21 @@ fn workspace_toolbar_glyphs_match_isolated_editor_at_same_coordinates() {
         .with_pixels_per_point(2.0)
         .with_context_setup(|ctx| {
             crate::fonts::install(ctx);
+            crate::workbench_style::install(ctx);
             // The docked editor has no panel fill behind its toolbar.
             ctx.all_styles_mut(|style| style.visuals.panel_fill = egui::Color32::TRANSPARENT);
         })
         .build_ui(move |ui| {
             ui.scope_builder(egui::UiBuilder::new().max_rect(pane), |ui| {
                 ui.set_clip_rect(pane);
-                editors.ui(ui, 1, &path, crate::editor::DocumentKind::File, &notes);
+                editors.ui(
+                    ui,
+                    1,
+                    &path,
+                    crate::editor::DocumentKind::File,
+                    &notes,
+                    Default::default(),
+                );
             });
         });
     isolated.run();

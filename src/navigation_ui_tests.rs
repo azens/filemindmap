@@ -142,7 +142,7 @@ fn search_reveals_a_deep_omitted_node_and_its_note_targets_that_file() {
         "located filename must remain readable"
     );
     crate::workspace_ui_tests::capture(&mut harness, "navigation-deep");
-    harness.get_by_label("备注").click();
+    crate::workbench_ui_tests::more_action(&mut harness, "备注");
     wait_until(&mut harness, "selected file note", |harness| {
         has_document(harness, "")
     });

@@ -430,6 +430,86 @@ impl<F: FnMut(&mut egui::Ui, &mut Pane)> Behavior<Pane> for WorkspaceBehavior<'_
         }
     }
 
+    fn tab_title_for_tile(&mut self, tiles: &Tiles<Pane>, tile_id: TileId) -> egui::WidgetText {
+        match tiles.get(tile_id).expect("workspace tab tile exists") {
+            Tile::Pane(pane) => self.tab_title_for_pane(pane),
+            Tile::Container(Container::Tabs(_)) => "标签组".into(),
+            Tile::Container(Container::Linear(_)) => "分栏".into(),
+            Tile::Container(Container::Grid(_)) => "网格".into(),
+        }
+    }
+
+    fn tab_bar_height(&self, style: &egui::Style) -> f32 {
+        style.spacing.interact_size.y + 4.0
+    }
+
+    fn tab_bar_color(&self, visuals: &egui::Visuals) -> egui::Color32 {
+        visuals.panel_fill
+    }
+
+    fn tab_bg_color(
+        &self,
+        visuals: &egui::Visuals,
+        _: &Tiles<Pane>,
+        _: TileId,
+        state: &egui_tiles::TabState,
+    ) -> egui::Color32 {
+        if state.active {
+            visuals.text_edit_bg_color()
+        } else {
+            egui::Color32::TRANSPARENT
+        }
+    }
+
+    fn tab_outline_stroke(
+        &self,
+        visuals: &egui::Visuals,
+        _: &Tiles<Pane>,
+        _: TileId,
+        state: &egui_tiles::TabState,
+    ) -> egui::Stroke {
+        if state.active {
+            visuals.widgets.noninteractive.bg_stroke
+        } else {
+            egui::Stroke::NONE
+        }
+    }
+
+    fn tab_text_color(
+        &self,
+        visuals: &egui::Visuals,
+        _: &Tiles<Pane>,
+        _: TileId,
+        state: &egui_tiles::TabState,
+    ) -> egui::Color32 {
+        if state.active {
+            visuals.text_color()
+        } else {
+            visuals.weak_text_color()
+        }
+    }
+
+    fn resize_stroke(
+        &self,
+        ui: &egui::Ui,
+        resize_id: egui::Id,
+        resize_state: egui::HighlightState,
+    ) -> egui::Stroke {
+        ui.resize_line_stroke(
+            resize_id,
+            resize_state,
+            ui.visuals().widgets.noninteractive.bg_stroke,
+        )
+    }
+
+    fn drag_preview_stroke(&self, visuals: &egui::Visuals) -> egui::Stroke {
+        egui::Stroke::new(1.5, visuals.hyperlink_color)
+    }
+
+    fn drag_preview_color(&self, visuals: &egui::Visuals) -> egui::Color32 {
+        visuals.hyperlink_color.gamma_multiply(0.16)
+    }
+
     fn is_tab_closable(&self, tiles: &Tiles<Pane>, tile_id: TileId) -> bool {
         matches!(tiles.get(tile_id), Some(Tile::Pane(Pane::Editor { .. })))
     }

@@ -5,6 +5,7 @@ use std::{
 
 use crate::{
     session::{SessionState, SessionStore},
+    settings::Preferences,
     workspace::Workspace,
 };
 
@@ -46,6 +47,13 @@ impl SessionPersistence {
         self.state.ui_scale = ui_scale;
         self.layout_dirty |= layout_changed;
         if metadata_changed || layout_changed {
+            self.dirty_since = Some(Instant::now());
+        }
+    }
+
+    pub fn observe_preferences(&mut self, preferences: Preferences) {
+        if self.state.preferences != preferences {
+            self.state.preferences = preferences;
             self.dirty_since = Some(Instant::now());
         }
     }
@@ -120,7 +128,7 @@ impl SessionPersistence {
             return false;
         }
         let mut action = Action::None;
-        let response = egui::Panel::top("session_status").show(ui, |ui| {
+        let response = egui::Panel::bottom("session_status").show(ui, |ui| {
             if let Some(error) = &self.error {
                 ui.colored_label(
                     ui.visuals().error_fg_color,
