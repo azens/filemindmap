@@ -20,6 +20,7 @@ struct Session {
     snapshot: Option<SearchSnapshot>,
     error: Option<String>,
     opening: bool,
+    prepared: Option<RevealPlan>,
     focus_query: bool,
     selected: Selection,
     context: egui::Context,
@@ -82,6 +83,7 @@ impl QuickOpen {
             snapshot: None,
             error,
             opening: false,
+            prepared: None,
             focus_query: true,
             selected: Selection::Best,
             context: ctx.clone(),
@@ -174,6 +176,10 @@ impl QuickOpen {
             }
         }
         let session = self.session.as_mut()?;
+        if let Some(plan) = session.prepared.take() {
+            self.session = None;
+            return Some(plan);
+        }
         let mut opened = None;
         while let Some(update) = session.search.as_mut().and_then(|search| search.poll()) {
             match update {
@@ -312,9 +318,10 @@ impl QuickOpen {
         if close || modal.backdrop_response.clicked() || modal.response.should_close() {
             self.cancel();
         } else if let Some(plan) = opened {
-            self.session = None;
+            session.prepared = Some(plan);
+            // Hand off on a modal-free pass, after this pass processed query input.
+            ctx.request_discard("quick-open result committed");
             ctx.request_repaint();
-            return Some(plan);
         } else if let Some(path) = activate
             && let Some(search) = session.search.as_mut()
         {

@@ -454,12 +454,7 @@ impl Editors {
             if !focus_search {
                 output.response.request_focus();
             }
-            // A just-closed modal can still block this layer for one pass.
-            doc.initial_focus =
-                !focus_search && !ui.memory(|memory| memory.allows_interaction(ui.layer_id()));
-            if doc.initial_focus {
-                ui.ctx().request_repaint();
-            }
+            doc.initial_focus = false;
         }
         if output.response.changed() {
             // Search offsets are bytes; resetting avoids slicing across a changed UTF-8 boundary.

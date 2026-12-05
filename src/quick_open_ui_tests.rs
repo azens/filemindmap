@@ -564,3 +564,49 @@ fn disabling_ime_restores_picker_escape_and_file_navigation() {
         "# Alpha\n"
     );
 }
+
+#[test]
+fn reopening_immediately_after_success_keeps_focus_on_the_new_query() {
+    let _render_guard = crate::ui_test_support::rendering_guard();
+    let control = LookupControl::default();
+    let (directory, mut harness) = ordering_fixture(&control);
+    harness
+        .ctx
+        .options_mut(|options| options.max_passes = 1.try_into().unwrap());
+    let root = directory.path().join("workspace");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::P);
+    harness.step();
+    control.snapshot(&root, &["A.md"]);
+    harness.step();
+    harness.key_press(Key::Enter);
+    harness.step();
+    control.release_reveal();
+    wait_until(&mut harness, "first ready document", |harness| {
+        has_document(harness, "# A\n") && harness.query_by_label("搜索工作区文件").is_none()
+    });
+
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::P);
+    harness.step();
+    harness.event(egui::Event::Text("B".to_owned()));
+    harness.step();
+    assert!(
+        harness
+            .query(
+                egui_kittest::kittest::By::new()
+                    .label("搜索工作区文件")
+                    .value("B")
+            )
+            .is_some(),
+        "a previous document must not steal focus from the new picker"
+    );
+    control.snapshot(&root, &["B.md"]);
+    harness.step();
+    harness.key_press(Key::Enter);
+    harness.step();
+    control.release_reveal();
+    harness.step();
+    harness.step();
+    assert!(has_document(&harness, "# B\n"));
+    assert_eq!(std::fs::read_to_string(root.join("A.md")).unwrap(), "# A\n");
+    assert_eq!(std::fs::read_to_string(root.join("B.md")).unwrap(), "# B\n");
+}

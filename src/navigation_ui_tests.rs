@@ -55,10 +55,14 @@ pub(super) fn wait_until(
         if ready(harness) {
             return;
         }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for {description}"
-        );
+        if Instant::now() >= deadline {
+            crate::workspace_ui_tests::capture(harness, "navigation-timeout");
+            panic!(
+                "timed out waiting for {description}; query={:?}; document={:?}",
+                harness.query_by_label("搜索工作区文件"),
+                harness.query_by_label("文档内容")
+            );
+        }
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -171,7 +175,7 @@ fn open_result(harness: &mut Harness<'_, App>, query: &str, result: &str, body: 
             .is_some()
     });
     harness.key_press(Key::Enter);
-    wait_until(harness, "selected document", |harness| {
+    wait_until(harness, &format!("selected document {result}"), |harness| {
         harness.query_by_label("搜索工作区文件").is_none() && has_document(harness, body)
     });
 }
