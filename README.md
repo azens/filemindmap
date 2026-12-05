@@ -44,13 +44,15 @@ cargo run --release -- ~/某个目录
 
 顶部只保留「打开」「快速打开」「更多」「设置」。点击「打开」输入文件夹路径；重扫、收起、编辑选中文件和备注收在「更多」中，原有右键菜单和快捷键仍可用。
 
-「设置」或 Ctrl/Cmd+, 统一管理主题、界面缩放、自动更新、隐藏文件、每目录数量和编辑器显示。字号、自动换行对所有文件与备注生效；主题即时应用，全部偏好跨重启恢复。关闭设置返回原编辑器，Esc 不穿透关闭文档。
+「设置」或 Ctrl/Cmd+, 统一管理主题、界面缩放、自动更新、隐藏文件、每目录数量和编辑器显示。字号、自动换行对所有文件与备注生效；主题即时同步到编辑器、预览、工作区和原生窗口背景，全部偏好跨重启恢复。关闭设置返回原编辑器，Esc 不穿透关闭文档。
 
 底部状态栏显示当前路径、已加载节点数、更新模式和界面缩放；窄窗口优先保留必要内容。长路径与错误可通过「详情」查看全文和复制目录路径，快捷键说明也在此处。配置保存失败另有恢复操作，不被常规状态覆盖。
 
 设计参考和结构选型见[工作台设计研究](docs/design/workbench-redesign.md)。
 
 [暗色工作台](docs/screenshots/workbench-dark-headless.png) · [亮色工作台](docs/screenshots/workbench-light-headless.png) · [统一设置](docs/screenshots/workbench-settings-headless.png) · [窄屏高 DPI](docs/screenshots/workbench-narrow-2x-headless.png)。均为实际 App 的 headless 主题背景合成图，不是原生窗口截图。
+
+[亮色文档预览](docs/screenshots/theme-light-preview-headless.png) · [亮色代码编辑](docs/screenshots/theme-light-editor-headless.png) · [暗色文档预览](docs/screenshots/theme-dark-preview-headless.png) · [暗色代码编辑](docs/screenshots/theme-dark-editor-headless.png)。这些原始渲染的内容区由 App 自行绘制不透明主题底色，不以额外亮色合成背景掩盖透明问题。
 
 ## 交互
 
@@ -202,16 +204,25 @@ cargo test --release
 
 三平台 CI 会上传 `ui-<系统>` 产物，保留 14 天。截图来自实际 egui 界面的无窗口渲染，包含原始 RGBA 与标注为 `composited-headless` 的背景合成版本，不代表原生系统窗口或物理输入法验证。
 
-**Release**（推 `v*` 标签，或手动触发）：
-- 分别构建 `aarch64-apple-darwin` 与 `x86_64-apple-darwin`，用 `lipo` 合成通用二进制
-- 组装 `.app`（带 `Info.plist`、临时签名），打成 zip 与 dmg
-- 生成 `SHA256SUMS.txt`，发布到 GitHub Release
+**Release**（推 `v*` 标签，或手动触发）：版本号须与标签源码的 `Cargo.toml` / `Cargo.lock` 一致。从 [GitHub Releases](https://github.com/azens/filemindmap/releases) 下载对应 CPU 的归档，校验同页 `SHA256SUMS.txt` 后解压：
+
+| 平台 / CPU | 产物（`VERSION` 为不带 `v` 的版本号） | 使用 |
+|---|---|---|
+| macOS Apple Silicon + Intel | `FileMindMap-VERSION-macOS-universal.zip` / `.dmg` | 将通用版 `FileMindMap.app` 放入「应用程序」 |
+| Windows x86_64 / ARM64 | `FileMindMap-VERSION-windows-x86_64.zip` / `windows-arm64.zip`（同一文件名前缀） | 运行 `FileMindMap.exe`；不是 MSI 安装器 |
+| Linux x86_64 / ARM64 | `FileMindMap-VERSION-linux-x86_64.tar.gz` / `linux-arm64.tar.gz`（同一文件名前缀） | 运行 `./filemindmap`；不是 AppImage |
+
+Windows 使用 MSVC、静态 CRT，仍依赖 Windows 系统组件与图形驱动。Linux 使用 GNU/glibc，以 Ubuntu 24.04 / **glibc 2.39 或更新版本**为发行基线，不适用于旧 glibc 或 Alpine/musl；还需 X11/Wayland 桌面、相应系统库（如 libxkbcommon）与图形驱动（Vulkan/EGL 等）。中文显示需系统中文字体，如 Noto CJK。
+
+Windows/Linux 发布任务在对应 CPU 的原生 runner 上检查 PE/ELF 架构，解压实际归档并执行 `FMM_DUMP=1`；macOS 合成并检查 universal 二进制。无窗口检查不等于物理桌面、显卡、DPI、中文输入法或安装流程已验证。
+
+标签不可移动。补发已有版本时，在 main 的 Release 工作流中指定既有标签；应用始终取该标签源码，不取 main。已发布归档保持原样，只补缺失平台并更新完整校验清单：
 
 ```bash
-git tag v0.1.0 && git push origin v0.1.0
+gh workflow run release.yml --ref main -f tag=v0.1.2
 ```
 
-发布产物未用开发者证书签名，首次打开会被 Gatekeeper 拦一次：
+macOS 仅有临时签名，未用开发者证书签名或公证；Windows 未做 Authenticode 签名，可能出现 SmartScreen 提示。确认下载来源及校验值后，macOS 可在「隐私与安全性」放行，或执行：
 
 ```bash
 xattr -dr com.apple.quarantine /Applications/FileMindMap.app
@@ -231,7 +242,7 @@ cargo build --release
 - 每层显示上限默认 24 项，可在统一设置调整至最高 120 项；没有「加载更多」，可通过[快速定位文件](#快速定位文件)访问省略项。
 - Windows / Linux 的字体与中文输入法效果需要在对应系统验证；缺少中文字体时请安装 Noto CJK 等字体。
 - Quick Look 依赖 macOS；Windows / Linux 上退化为元信息卡片。
-- 未签名，首次打开需在「隐私与安全性」里放行。
+- 发布包没有开发者签名；系统安全提示与平台运行依赖见[构建与发布](#构建与发布)。
 - 苹方是 76MB 的 TTC，整份读进内存（egui 需要完整字节），常驻占用偏高。
 - 从终端直接运行二进制时，窗口首次点击只用于激活，不透传。
 
@@ -240,5 +251,5 @@ cargo build --release
 1. 模糊匹配与多命中导航。
 2. 窗口位置持久化。
 3. 导出 PNG / SVG / markmap 可读的缩进 Markdown。
-4. 打包 `.app` / `.exe`（cargo-bundle），顺手解决未签名问题。
+4. Windows 安装器、Linux 桌面集成与开发者签名。
 5. 相册网格：图片多的目录并成缩略图墙，而不是长列表。
