@@ -1,0 +1,303 @@
+<!doctype html>
+<!-- THROWAWAY: Three native FileMindMap workbench structure studies, switched with ?variant=A/B/C.
+     Standalone HTML is a comparison artifact because the real Rust/egui app has no web route.
+     Reference: src/main.rs:893–1090 and docs/screenshots/session-restored-workspace-headless.png.
+     No dependency, backend, persistence, filesystem access, or production integration. Open this file directly.
+     All file names, counts, source and note content below are fixed fictional fixtures.
+     Recommendation is a design hypothesis, not a usability measurement. Keep on a prototype branch only. -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>THROWAWAY · FileMindMap 工作台结构原型</title>
+<style>
+[hidden]{display:none!important}
+:root{color-scheme:dark;--bg:#111418;--panel:#181c22;--panel-2:#20252d;--canvas:#12161c;--stroke:#303640;--text:#dce1ea;--muted:#929dac;--accent:#aaa2ff;--accent-bg:#323050;--green:#90bea5;--font:13px;--radius:6px}
+*{box-sizing:border-box}body{margin:0;background:#0b0e12;color:var(--text);font:var(--font)/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif}button,input,select{font:inherit}button{color:inherit;cursor:pointer;border:1px solid transparent;border-radius:5px;background:none;padding:5px 9px;white-space:nowrap}button:hover{background:#ffffff0c;border-color:var(--stroke)}button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}button:disabled{cursor:default;opacity:.5}button:disabled:hover{background:none;border-color:transparent}input,select{background:var(--bg);color:var(--text);border:1px solid var(--stroke);border-radius:5px;padding:5px 7px;min-width:0}input[type=checkbox]{accent-color:#9c94f4;width:15px;height:15px}input[type=range]{accent-color:#9c94f4;width:140px;padding:0}a{color:var(--accent)}kbd{font:11px ui-monospace,SFMono-Regular,monospace;border:1px solid var(--stroke);border-radius:4px;padding:1px 4px;color:var(--muted)}svg.icon{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex:none}.icon-button{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-width:30px}.muted{color:var(--muted)}.grow{flex:1;min-width:0}.divider{height:20px;width:1px;background:var(--stroke);margin:0 4px}.primary{background:var(--accent-bg);color:#e0ddff;border-color:#68618f}.prototype-banner{height:33px;padding:0 18px;display:flex;align-items:center;justify-content:space-between;gap:16px;border-bottom:1px solid #3c3347;background:#211c29;color:#beb6cf;font-size:11px}.prototype-banner strong{color:#e2c8b3;letter-spacing:.7px}.prototype-banner span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.app{height:calc(100dvh - 143px);min-height:420px;display:flex;flex-direction:column;background:var(--bg);overflow:hidden;position:relative;border-bottom:1px solid var(--stroke)}.titlebar{height:34px;min-height:34px;padding:0 15px;display:flex;align-items:center;justify-content:space-between;background:#171b20;border-bottom:1px solid #242b32;color:var(--muted);font-size:11px}.window-dots{display:flex;gap:7px;width:58px}.window-dots i{width:10px;height:10px;border-radius:50%;background:#555863}.window-dots i:first-child{background:#b97173}.window-dots i:nth-child(2){background:#b9a26e}.window-dots i:last-child{background:#7d9f83}.titlebar .app-name{position:absolute;left:50%;transform:translateX(-50%);letter-spacing:.15px}.toolbar{height:47px;min-height:47px;border-bottom:1px solid var(--stroke);display:flex;align-items:center;gap:7px;padding:0 13px;background:var(--panel)}.folder-path{display:flex;align-items:center;gap:8px;min-width:120px;max-width:330px}.folder-path strong{font-weight:600}.folder-path .slash{color:#626e7d}.folder-path small{font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.command-launch{background:#222731;border:1px solid var(--stroke);display:flex;align-items:center;gap:22px;text-align:left;color:var(--muted);min-width:176px}.workarea{display:flex;flex:1;min-height:0;position:relative;overflow:hidden}.dock{display:grid;min-width:0;min-height:0;flex:1;gap:5px;background:#0e1116;padding:5px}.variant-a .dock{grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);grid-template-rows:minmax(0,1.45fr) minmax(0,1fr)}.variant-a .map-panel{grid-column:1;grid-row:1}.variant-a .note-panel{grid-column:1;grid-row:2}.variant-a .editor-panel{grid-column:2;grid-row:1 / 3}.panel{min-width:0;min-height:0;display:flex;flex-direction:column;border:1px solid var(--stroke);background:var(--panel);border-radius:var(--radius);overflow:hidden}.panel:focus-within{border-color:#706b9b}.panel-tabs{height:35px;min-height:35px;display:flex;align-items:center;border-bottom:1px solid var(--stroke);background:#191e25;padding:0 5px;gap:3px}.tab{height:34px;display:flex;align-items:center;gap:7px;border-radius:0;padding:0 10px;border-bottom:2px solid transparent;font-size:12px;color:var(--muted)}.tab.active{border-bottom-color:var(--accent);color:var(--text);background:#ffffff03}.tab .icon{width:14px;height:14px}.tab-close{font-size:14px;color:#8993a2;margin-left:9px}.panel-label{display:flex;align-items:center;gap:7px;font-size:12px;padding:0 9px;color:#c7ceda}.panel-label .icon{color:var(--muted);width:14px}.panel-hint{font-size:10px;color:#7f8b9a;margin-left:6px;white-space:nowrap}.panel-actions{margin-left:auto;display:flex;padding-right:3px;gap:2px}.panel-actions button{padding:4px 6px;color:var(--muted)}.panel-actions .icon{width:13px;height:13px}.map-body{position:relative;flex:1;min-height:0;overflow:hidden;background-color:var(--canvas);background-image:radial-gradient(#343b4759 .7px,transparent .7px);background-size:21px 21px}.mindmap{width:100%;height:100%;min-height:160px;display:block}.mindmap .branch{fill:none;stroke-width:1.6}.mindmap .node{fill:#202630;stroke:#384250;stroke-width:1.1}.mindmap .selected{fill:#5d579f;stroke:#a49ce8;stroke-width:1.4}.mindmap text{fill:#dbe0e9;font:12px -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif}.mindmap .meta{fill:#8e9bad;font-size:10px}.mindmap .selected-label{font-weight:600;fill:white}.map-caption{position:absolute;left:13px;top:10px;display:flex;gap:8px;align-items:center;color:#7e8c9e;font-size:10px}.map-caption .dot{width:5px;height:5px;border-radius:50%;background:#8780bd}.canvas-controls{position:absolute;bottom:12px;left:12px;display:flex;align-items:center;gap:3px;background:#20252dec;border:1px solid var(--stroke);border-radius:6px;padding:2px;color:var(--muted);font-size:11px}.canvas-controls button{font-size:11px;padding:3px 6px}.canvas-legend{position:absolute;bottom:16px;right:14px;font-size:10px;color:#6f7b8e}.editor-meta{height:28px;min-height:28px;display:flex;align-items:center;padding:0 13px;gap:12px;border-bottom:1px solid #242b33;color:var(--muted);font-size:10px}.saved{display:flex;align-items:center;gap:5px}.saved:before{content:"";width:5px;height:5px;background:var(--green);border-radius:50%}.readonly{margin-left:auto;color:#737f91}.code{flex:1;overflow:auto;margin:0;padding:20px 13px 30px;background:#14181e;font:12px/1.95 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;tab-size:4;white-space:pre;user-select:text}.code .ln{display:inline-block;color:#526070;width:30px;text-align:right;margin-right:18px;user-select:none}.code .kw{color:#b3a5ec}.code .str{color:#bdc58b}.code .comment{color:#738296}.code .fn{color:#9ebfce}.editor-bottom{height:25px;min-height:25px;border-top:1px solid #29303a;display:flex;align-items:center;padding:0 12px;gap:14px;font-size:10px;color:var(--muted);background:#191e25}.note-content{padding:17px 21px;overflow:auto;flex:1;background:#161b21;font-size:12px;color:#b7c1ce;line-height:1.9;user-select:text}.note-content h3{font-size:14px;font-weight:600;margin:0 0 9px;color:#d6dce5}.note-content p{margin:0 0 9px}.note-content ul{margin:5px 0;padding-left:19px}.note-ref{font-size:10px;color:#77869a;margin-top:14px}.statusbar{height:28px;min-height:28px;border-top:1px solid var(--stroke);display:flex;align-items:center;gap:16px;padding:0 13px;font-size:10px;color:var(--muted);background:#191e25}.status-path{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:30px}.statusbar .status-item{white-space:nowrap}.statusbar .saved:before{width:4px;height:4px}.statusbar .icon{width:12px;height:12px}.statusbar button{font-size:10px;padding:1px 5px}.activity-bar{display:none;flex-direction:column;align-items:center;width:49px;flex:none;border-right:1px solid var(--stroke);background:#191e25;padding:10px 0;gap:10px}.activity-bar button{border-radius:6px;padding:9px;position:relative;color:#8995a7}.activity-bar button.active{color:#c9c1ff;background:#34304d}.activity-bar button.active:before{content:"";position:absolute;left:-5px;top:8px;bottom:8px;width:2px;background:#b3a4ee}.activity-bar .bottom{margin-top:auto}.variant-b .activity-bar{display:flex}.variant-b .toolbar{height:39px;min-height:39px;background:#181d24;padding-left:14px}.variant-b .dock{grid-template-columns:minmax(0,1.22fr) minmax(280px,1fr);grid-template-rows:minmax(0,1.3fr) minmax(0,1fr)}.variant-b .map-panel{grid-column:1;grid-row:1 / 3}.variant-b .editor-panel{grid-column:2;grid-row:1}.variant-b .note-panel{grid-column:2;grid-row:2}.variant-b .mindmap{min-height:0}.variant-b .command-launch{min-width:160px;padding:3px 9px;font-size:12px}.variant-b .toolbar .secondary-action{display:none}.variant-c .titlebar{background:#14181d;border-bottom:0}.variant-c .toolbar{height:41px;min-height:41px;border-bottom:0;background:#14181d;padding:0 20px}.variant-c .toolbar .folder-path small,.variant-c .toolbar .secondary-action,.variant-c .toolbar .divider{display:none}.variant-c .toolbar .command-launch{min-width:0;background:none;border-color:transparent;font-size:11px;gap:13px}.variant-c .toolbar .primary{background:none;border-color:transparent;color:var(--muted)}.variant-c .dock{padding:0 14px 9px;gap:7px;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);grid-template-rows:minmax(0,1.6fr) minmax(0,1fr);background:#14181d}.variant-c .map-panel{grid-column:1 / 3;grid-row:1;border-color:#2b333d}.variant-c .editor-panel{grid-column:1;grid-row:2}.variant-c .note-panel{grid-column:2;grid-row:2}.variant-c .map-panel .panel-tabs{position:absolute;z-index:1;top:10px;left:17px;border:0;background:#1a2028d9;border-radius:6px;height:30px}.variant-c .map-panel{position:relative}.variant-c .map-panel .panel-hint{display:none}.variant-c .map-panel .panel-actions{display:none}.variant-c .map-caption{left:auto;right:15px}.variant-c .mindmap{max-width:1000px;margin:auto;min-height:0}.variant-c .statusbar{height:36px;min-height:36px;background:#1d222b}.variant-c .statusbar .status-path{color:#bcc5d3}.variant-c .editor-meta{display:none}.variant-c .code{padding-top:10px}.variant-c .note-content{padding-top:12px}.variant-c .canvas-controls{left:auto;right:12px}.variant-c .canvas-legend{left:14px;right:auto}.variant-c .statusbar .c-hint{display:inline}.c-hint{display:none}
+/* Independent prototype switcher: never a control in the proposed native application. */
+.prototype-review{height:110px;padding:8px 22px 0;background:#0b0e12;display:flex;flex-direction:column;align-items:center;gap:7px}.verdict{margin:0;font-size:11px;color:#929db0;text-align:center;line-height:1.5;max-width:1120px}.verdict strong{font-weight:600;color:#c4bcdf}.prototype-switcher{position:fixed;z-index:10;bottom:14px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:5px;padding:5px 7px;border:1px solid #6d6388;border-radius:12px;background:#292136;box-shadow:0 8px 28px #0006;white-space:nowrap;color:#e2d9ef}.prototype-switcher button{min-width:30px;padding:5px 8px}.prototype-switcher .variant-pick[aria-pressed=true]{background:#e3d8f2;color:#292136}.switcher-label{padding:0 9px;font-size:12px;min-width:160px;text-align:center}.switcher-tag{font-size:9px;color:#b9a8ce;border-right:1px solid #574568;padding:0 10px 0 6px;letter-spacing:.6px}.switcher-count{font-size:10px;color:#b9a8ce;padding-right:8px}.overlay{position:absolute;inset:34px 0 28px;background:#05070a8c;z-index:6;display:flex;align-items:center;justify-content:center;padding:20px}.overlay[hidden]{display:none}.settings-surface{width:min(650px,100%);max-height:100%;overflow:hidden;background:#1c2129;border:1px solid #48515e;border-radius:9px;box-shadow:0 22px 70px #0008;display:flex;flex-direction:column}.settings-header{display:flex;align-items:center;padding:15px 18px;gap:10px;border-bottom:1px solid var(--stroke)}.settings-header h2{font-size:15px;font-weight:600;margin:0}.settings-header small{font-size:10px;color:#8c98aa}.settings-content{display:flex;min-height:0;overflow:auto}.settings-nav{display:flex;flex-direction:column;gap:4px;width:146px;flex:none;padding:15px 10px;border-right:1px solid var(--stroke);background:#191e25}.settings-nav button{text-align:left;font-size:12px;padding:7px 10px}.settings-nav button[aria-selected=true]{color:#d4ccff;background:#35304d}.settings-page{flex:1;min-width:0;padding:17px 21px}.settings-page[hidden]{display:none}.settings-page h3{font-size:12px;color:#d3dbe5;font-weight:600;margin:0 0 17px}.setting-row{display:flex;align-items:center;justify-content:space-between;gap:15px;margin-bottom:17px;font-size:12px}.setting-row label{display:block}.setting-row small{display:block;color:#7f8b9d;font-size:10px;margin-top:3px}.setting-row select{font-size:11px;max-width:150px}.setting-group-label{font-size:10px;letter-spacing:.6px;color:#8e9bae;margin:20px 0 12px;border-top:1px solid var(--stroke);padding-top:14px}.settings-footer{padding:10px 18px;border-top:1px solid var(--stroke);font-size:10px;color:#929fb2;display:flex;align-items:center;gap:10px}.settings-footer button{margin-left:auto}.variant-b .overlay.settings-overlay{justify-content:flex-end;align-items:stretch;background:#070b1033;padding:0;inset:73px 0 28px}.variant-b .settings-surface{border-radius:0;width:330px;max-height:100%;border-width:0 0 0 1px}.variant-b .settings-content{flex-direction:column}.variant-b .settings-nav{width:100%;flex-direction:row;border-right:0;border-bottom:1px solid var(--stroke);padding:7px;gap:2px;justify-content:space-between}.variant-b .settings-nav button{font-size:11px;padding:6px 8px}.variant-b .settings-page{padding:18px 16px}.variant-b .settings-header{padding:13px 16px}.variant-b .settings-header small{display:none}.variant-b .settings-footer{flex-wrap:wrap;gap:3px}.palette-surface{width:min(530px,100%);align-self:flex-start;margin-top:35px;background:#1e242d;border:1px solid #566173;border-radius:9px;box-shadow:0 20px 70px #0009;overflow:hidden}.palette-search{display:flex;gap:10px;align-items:center;padding:15px;border-bottom:1px solid var(--stroke)}.palette-search input{border:0;background:none;padding:0;flex:1;outline:none;font-size:14px}.palette-caption{padding:9px 16px 4px;color:#8e9bad;font-size:10px}.command-list{padding:5px 7px 9px;max-height:320px;overflow:auto}.command-list button{width:100%;display:flex;align-items:center;gap:10px;text-align:left;padding:9px 10px;font-size:12px}.command-list kbd{margin-left:auto}.palette-foot{border-top:1px solid var(--stroke);padding:9px 15px;font-size:10px;color:#8e9bad}.palette-empty{font-size:12px;color:var(--muted);padding:10px}.toast{position:absolute;z-index:9;bottom:43px;left:50%;transform:translateX(-50%);max-width:calc(100% - 30px);padding:9px 15px;background:#303749;border:1px solid #627086;border-radius:6px;font-size:12px;box-shadow:0 6px 20px #0005}.toast[hidden]{display:none}.drag-note{font-size:10px;color:#7b8798}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}
+@media(min-width:1500px){.code{font-size:13px}.note-content{font-size:13px}.mindmap text{font-size:13px}}
+@media(max-width:900px){.toolbar{gap:4px;padding:0 8px}.toolbar .secondary-action,.toolbar .folder-path small,.toolbar .open-label{display:none}.toolbar .command-launch{min-width:130px;gap:10px}.folder-path{max-width:200px}.statusbar{gap:10px}.statusbar .low-priority{display:none}.panel-hint,.canvas-legend{display:none}.variant-b .dock{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.activity-bar{width:42px}.prototype-banner{padding:0 10px}.prototype-banner .reference{display:none}.verdict{font-size:10px}.switcher-label{min-width:145px}.switcher-tag{display:none}.code{font-size:11px}.note-content{padding:12px}.code .ln{width:19px;margin-right:12px}}
+@media(max-width:620px){.app{height:calc(100dvh - 159px);min-height:430px}.prototype-review{height:126px;padding:7px 9px}.prototype-banner{font-size:9px}.titlebar .app-name{position:static;transform:none}.titlebar .title-meta{display:none}.toolbar .folder-path{font-size:12px}.toolbar .command-launch{min-width:0;padding:5px}.command-launch kbd,.toolbar .action-label,.toolbar .open-label,.toolbar .divider,.drag-note{display:none}.toolbar button{padding:4px 6px}.variant-a .dock{grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:minmax(0,1.3fr) minmax(0,1fr)}.variant-b .dock{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.variant-b .activity-bar{width:34px}.activity-bar button{padding:7px}.panel-tabs{padding:0 2px}.tab{padding:0 5px;font-size:10px;gap:3px}.tab-close{margin-left:2px}.panel-label{font-size:10px;padding:0 5px}.panel-actions .icon-button{min-width:23px;padding:3px}.panel-hint,.editor-meta .readonly,.canvas-legend,.statusbar .compact-hide,.editor-bottom .compact-hide{display:none}.editor-meta{padding:0 7px;gap:8px}.code{font-size:10px;padding-left:4px}.code .ln{margin-right:8px}.note-content{font-size:11px;padding:10px}.note-content h3{font-size:12px}.variant-c .dock{padding:0 6px 6px}.variant-c .toolbar{padding:0 8px}.variant-c .map-panel .panel-tabs{left:9px}.statusbar{font-size:9px;padding:0 7px;gap:8px}.canvas-controls{bottom:8px;left:7px}.canvas-controls button{padding:2px 4px}.switcher-label{min-width:0;font-size:10px;padding:0 4px}.prototype-switcher{gap:2px;padding:4px;bottom:12px}.prototype-switcher button{min-width:25px;padding:4px 6px}.switcher-count{display:none}.settings-nav{width:100px;padding:12px 5px}.settings-page{padding:15px 12px}.setting-row{font-size:11px;gap:8px}.setting-row select{max-width:110px}.setting-row input[type=range]{width:95px}.overlay{padding:10px}.settings-header small{display:none}.settings-footer{font-size:9px}.variant-b .settings-surface{width:min(310px,95%)}.verdict{max-width:470px}}
+@media(prefers-reduced-motion:no-preference){button{transition:background .12s,border-color .12s}.settings-surface,.palette-surface{animation:appear .12s ease-out}@keyframes appear{from{opacity:.5;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}}
+</style>
+</head>
+<body>
+<svg aria-hidden="true" width="0" height="0" style="position:absolute"><defs>
+<symbol id="i-folder" viewBox="0 0 20 20"><path d="M2 5h6l2 2h8v9H2z"/><path d="M2 5V3h6l2 2"/></symbol>
+<symbol id="i-search" viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></symbol>
+<symbol id="i-settings" viewBox="0 0 20 20"><path d="m8 2-.6 2.3-2 .9-2-.7-1.5 2.6 1.6 1.7v2.4L2 13l1.5 2.6 2-.7 2 .9.5 2.2h3.1l.6-2.2 2-.9 2 .7L17 13l-1.6-1.8V8.8L17 7l-1.5-2.6-2 .7-2-.9L11 2z"/><circle cx="9.5" cy="10" r="2.5"/></symbol>
+<symbol id="i-refresh" viewBox="0 0 20 20"><path d="M16 7a6.5 6.5 0 1 0 .5 5M16 2v5h-5"/></symbol>
+<symbol id="i-fit" viewBox="0 0 20 20"><path d="M7 3H3v4m10-4h4v4M3 13v4h4m10-4v4h-4"/><rect x="7" y="7" width="6" height="6" rx="1"/></symbol>
+<symbol id="i-note" viewBox="0 0 20 20"><path d="M4 2h12v12l-4 4H4zM12 18v-4h4M7 6h6M7 9h6"/></symbol>
+<symbol id="i-code" viewBox="0 0 20 20"><path d="m6 5-4 5 4 5m8-10 4 5-4 5m-3-12-2 14"/></symbol>
+<symbol id="i-map" viewBox="0 0 20 20"><rect x="1" y="8" width="6" height="4" rx="1"/><rect x="13" y="2" width="6" height="4" rx="1"/><rect x="13" y="14" width="6" height="4" rx="1"/><path d="M7 10h3V4h3m-3 6v6h3"/></symbol>
+<symbol id="i-close" viewBox="0 0 20 20"><path d="m5 5 10 10M15 5 5 15"/></symbol>
+<symbol id="i-more" viewBox="0 0 20 20"><circle cx="4" cy="10" r=".8"/><circle cx="10" cy="10" r=".8"/><circle cx="16" cy="10" r=".8"/></symbol>
+<symbol id="i-split" viewBox="0 0 20 20"><rect x="2" y="3" width="16" height="14" rx="1"/><path d="M10 3v14"/></symbol>
+<symbol id="i-collapse" viewBox="0 0 20 20"><path d="M3 5h14M3 15h14m4-7 3 3 3-3"/></symbol>
+</defs></svg>
+<div class="prototype-banner"><span><strong>THROWAWAY 设计原型</strong> · 独立 HTML，非实际 App · 假数据 / 不连接文件系统 / 不保存</span><span class="reference">问题：低频设置收在哪里，才能让导图与编辑更专注？</span></div>
+<main id="app" class="app variant-a" aria-label="FileMindMap 工作台布局对照">
+  <div class="titlebar"><div class="window-dots" aria-hidden="true"><i></i><i></i><i></i></div><span class="app-name">项目资料 — FileMindMap</span><span class="title-meta">原生工作台结构研究 · 虚构示例</span></div>
+  <header class="toolbar" aria-label="工作台命令栏">
+    <button class="folder-path" data-demo="打开目录" title="打开目录（只读示意）"><svg class="icon"><use href="#i-folder"/></svg><strong>项目资料</strong><span class="slash">/</span><small>~/Projects/项目资料</small></button>
+    <button class="icon-button secondary-action" data-demo="重扫" title="重扫"><svg class="icon"><use href="#i-refresh"/></svg><span class="action-label">重扫</span></button>
+    <span class="divider"></span>
+    <button class="icon-button primary" data-demo="打开选中节点的备注" title="备注 · ⌘E"><svg class="icon"><use href="#i-note"/></svg><span class="action-label">备注</span></button>
+    <button class="icon-button" data-demo="编辑选中文件" title="编辑文件 · ⌘O"><svg class="icon"><use href="#i-code"/></svg><span class="action-label">编辑文件</span></button>
+    <div class="grow"></div>
+    <button id="command-trigger" class="command-launch" aria-haspopup="dialog"><svg class="icon"><use href="#i-search"/></svg><span id="command-label">快速打开</span><kbd id="command-key">⌘ P</kbd></button>
+    <button class="icon-button settings-trigger" aria-haspopup="dialog" aria-controls="settings-overlay" aria-expanded="false" title="工作台设置"><svg class="icon"><use href="#i-settings"/></svg><span class="open-label">设置</span></button>
+  </header>
+  <div class="workarea">
+    <nav class="activity-bar" aria-label="工作台活动栏（结构示意）">
+      <button class="active" data-demo="导图活动" aria-label="导图（当前）" title="导图"><svg class="icon"><use href="#i-map"/></svg></button>
+      <button data-demo="备注活动" aria-label="备注" title="备注"><svg class="icon"><use href="#i-note"/></svg></button>
+      <button data-demo="编辑器活动" aria-label="编辑器" title="编辑器"><svg class="icon"><use href="#i-code"/></svg></button>
+      <button data-command="true" aria-label="快速打开" title="快速打开"><svg class="icon"><use href="#i-search"/></svg></button>
+      <button class="bottom settings-trigger" aria-haspopup="dialog" aria-controls="settings-overlay" aria-expanded="false" aria-label="工作台设置" title="工作台设置"><svg class="icon"><use href="#i-settings"/></svg></button>
+    </nav>
+    <div class="dock" aria-label="停靠分区结构示意；HTML 原型不实现拖拽">
+      <section class="panel map-panel" aria-label="思维导图">
+        <div class="panel-tabs"><span class="panel-label"><svg class="icon"><use href="#i-map"/></svg>思维导图</span><span class="panel-hint">标签可拖拽停靠 · 原生实现保留</span><div class="panel-actions"><button class="icon-button" data-demo="收起全部节点" title="收起"><svg class="icon"><use href="#i-collapse"/></svg></button><button class="icon-button" data-demo="适配导图视图" title="适配"><svg class="icon"><use href="#i-fit"/></svg></button></div></div>
+        <div class="map-body">
+          <div class="map-caption"><span class="dot"></span>示例节点 · README.md 已选中</div>
+          <svg class="mindmap" viewBox="0 0 650 330" role="img" aria-label="虚构项目资料导图，显示 src、docs、build.rs、README.md 和 Cargo.toml 等节点">
+            <path class="branch" stroke="#688c80" d="M169 165C215 165 205 67 251 67M169 165C213 165 209 139 251 139M169 165C209 165 209 202 251 202M169 165C212 165 210 247 251 247M169 165C212 165 209 292 251 292"/>
+            <path class="branch" stroke="#6f6a93" d="M351 67C384 67 377 30 410 30M351 67C384 67 377 68 410 68M351 67C384 67 377 106 410 106M351 139C384 139 377 148 410 148M351 139C384 139 377 186 410 186"/>
+            <rect class="node" x="37" y="148" width="132" height="34" rx="6"/><path d="M51 160h7l2 2h11v10H51z" fill="#a6a2ce"/><text x="78" y="170">项目资料</text><text class="meta" x="151" y="170">5</text>
+            <rect class="node" x="251" y="52" width="100" height="30" rx="5"/><text x="265" y="72">src</text><text class="meta" x="329" y="72">4</text>
+            <rect class="node" x="251" y="124" width="100" height="30" rx="5"/><text x="265" y="144">docs</text><text class="meta" x="329" y="144">2</text>
+            <rect class="node" x="251" y="187" width="155" height="30" rx="5"/><text x="265" y="207">build.rs</text><text class="meta" x="357" y="207">50 B</text>
+            <rect class="selected" x="251" y="232" width="178" height="30" rx="5"/><text class="selected-label" x="265" y="252">README.md</text><text x="405" y="252" style="fill:#ded8fb;font-size:10px">备注</text>
+            <rect class="node" x="251" y="277" width="155" height="30" rx="5"/><text x="265" y="297">Cargo.toml</text><text class="meta" x="363" y="297">1 KB</text>
+            <rect class="node" x="410" y="16" width="151" height="28" rx="5"/><text x="423" y="35">main.rs</text><text class="meta" x="510" y="35">64 KB</text>
+            <rect class="node" x="410" y="54" width="151" height="28" rx="5"/><text x="423" y="73">workspace.rs</text><text class="meta" x="538" y="73">…</text>
+            <rect class="node" x="410" y="92" width="151" height="28" rx="5"/><text x="423" y="111">tree.rs</text><text class="meta" x="523" y="111">+ 1</text>
+            <rect class="node" x="410" y="134" width="184" height="28" rx="5"/><text x="423" y="153">screenshots</text><text class="meta" x="566" y="153">2</text>
+            <rect class="node" x="410" y="172" width="151" height="28" rx="5"/><text x="423" y="191">design.md</text><text class="meta" x="519" y="191">3 KB</text>
+          </svg>
+          <div class="canvas-controls"><button data-demo="缩小导图" aria-label="缩小导图">−</button><span>100%</span><button data-demo="放大导图" aria-label="放大导图">+</button><span class="divider" style="height:12px"></span><button data-demo="适配导图视图">适配</button></div>
+          <div class="canvas-legend">单击展开 · 双击打开 · 空格预览</div>
+        </div>
+      </section>
+      <section class="panel editor-panel" aria-label="文件编辑器只读示例">
+        <div class="panel-tabs"><span class="tab"><svg class="icon"><use href="#i-note"/></svg>README.md <span class="tab-close" aria-hidden="true">×</span></span><span class="tab active"><svg class="icon"><use href="#i-code"/></svg>build.rs <span class="tab-close" aria-hidden="true">×</span></span><div class="panel-actions"><button class="icon-button settings-trigger" data-settings-page="editor" title="编辑器设置" aria-label="编辑器设置" aria-haspopup="dialog" aria-controls="settings-overlay" aria-expanded="false"><svg class="icon"><use href="#i-more"/></svg></button></div></div>
+        <div class="editor-meta"><span class="saved">示例：已保存</span><span>自动换行</span><span>14 px</span><span class="readonly">只读假数据</span></div>
+        <pre class="code" tabindex="0" aria-label="build.rs 虚构内容，只读"><span class="ln">1</span><span class="kw">fn</span> <span class="fn">main</span>() {
+<span class="ln">2</span>    <span class="fn">println!</span>(<span class="str">"workspace restored"</span>);
+<span class="ln">3</span>}
+<span class="ln">4</span>
+<span class="ln">5</span><span class="comment">// 只读布局示例，不执行、不保存。</span>
+<span class="ln">6</span><span class="comment">// 文件、备注可分别停靠到工作区。</span></pre>
+        <div class="editor-bottom"><span>Rust</span><span>UTF-8</span><span>LF</span><span class="grow"></span><span class="compact-hide">第 4 行，第 1 列 · 示例</span></div>
+      </section>
+      <section class="panel note-panel" aria-label="README.md 备注只读示例">
+        <div class="panel-tabs"><span class="tab active"><svg class="icon"><use href="#i-note"/></svg>备注 · README.md <span class="tab-close" aria-hidden="true">×</span></span><div class="panel-actions"><button class="icon-button settings-trigger" data-settings-page="editor" title="备注编辑设置" aria-label="备注编辑设置" aria-haspopup="dialog" aria-controls="settings-overlay" aria-expanded="false"><svg class="icon"><use href="#i-more"/></svg></button></div></div>
+        <div class="note-content" tabindex="0"><h3>工作台整理</h3><p>项目备注：布局与数据均已恢复。</p><ul><li>把文件导图留在视野里，随时定位上下文。</li><li>对照 build.rs 编辑，备注独立停靠。</li><li>主题、字体与目录规则统一在设置中管理。</li></ul><div class="note-ref">关联 ~/Projects/项目资料/README.md · 只读示例</div></div>
+        <div class="editor-bottom"><span class="saved">示例：已保存</span><span class="grow"></span><span>备注 · 自动换行</span></div>
+      </section>
+    </div>
+  </div>
+  <footer class="statusbar" aria-label="工作区状态">
+    <span class="status-path" title="~/Projects/项目资料/README.md">项目资料 / README.md</span><span class="status-item compact-hide">14 个节点 · 示例</span><span class="status-item saved">自动更新：开</span><span class="status-item low-priority">界面 100%</span><span class="status-item c-hint compact-hide">⌘ K 命令</span><button data-demo="查看操作提示" title="单击展开一层 / 双击打开 / 空格预览">操作提示 ?</button>
+  </footer>
+  <div id="settings-overlay" class="overlay settings-overlay" hidden>
+    <section class="settings-surface" role="dialog" aria-modal="true" aria-labelledby="settings-title" tabindex="-1">
+      <header class="settings-header"><svg class="icon"><use href="#i-settings"/></svg><h2 id="settings-title">工作台设置</h2><div class="grow"></div><small>所有低频设置，一处管理</small><button class="icon-button" data-close aria-label="关闭设置"><svg class="icon"><use href="#i-close"/></svg></button></header>
+      <div class="settings-content">
+        <nav class="settings-nav" role="tablist" aria-label="设置分类" aria-orientation="vertical"><button id="settings-tab-appearance" role="tab" aria-selected="true" aria-controls="page-appearance" data-page="appearance">外观与缩放</button><button id="settings-tab-directory" role="tab" aria-selected="false" aria-controls="page-directory" data-page="directory">目录与扫描</button><button id="settings-tab-editor" role="tab" aria-selected="false" aria-controls="page-editor" data-page="editor">编辑器与备注</button></nav>
+        <section id="page-appearance" class="settings-page" role="tabpanel" aria-labelledby="settings-tab-appearance"><h3>外观与缩放</h3><div class="setting-row"><div><label for="theme-select">主题</label><small>沿用现有暗色 / 亮色 / 系统选项</small></div><select id="theme-select"><option>跟随系统</option>暗色</option><option>亮色</option></select></div><div class="setting-row"><div><label for="scale-select">界面缩放</label><small>区别于导图画布的缩放</small></div><select id="scale-select"><option>80%</option><option selected>100%</option><option>125%</option><option>150%</option><option>200%</option></select></div><p class="setting-group-label">集中设置原则</p><p class="muted" style="font-size:11px;margin:0">画布缩放仍留在导图里。主题与界面缩放退出顶部工具栏，让出稳定的操作空间。</p></section>
+        <section id="page-directory" class="settings-page" role="tabpanel" aria-labelledby="settings-tab-directory" hidden><h3>目录与扫描</h3><div class="setting-row"><div><label for="watch-check">自动更新</label><small>目录变化时重扫已展开的目录</small></div><input id="watch-check" type="checkbox" checked></div><div class="setting-row"><div><label for="hidden-check">显示隐藏文件</label><small>包含以 . 开头的文件与目录</small></div><input id="hidden-check" type="checkbox"></div><div class="setting-row"><div><label for="children-range">每个目录最多显示</label><small><output id="children-value" for="children-range">24</output> 项 · 当前 App 范围 4–120</small></div><input id="children-range" type="range" min="4" max="120" value="24"></div><p class="setting-group-label">状态与动作分开</p><p class="muted" style="font-size:11px">自动更新状态出现在底栏；手动“重扫”仍通过顶部命令或命令菜单触达。</p></section>
+        <section id="page-editor" class="settings-page" role="tabpanel" aria-labelledby="settings-tab-editor" hidden><h3>编辑器与备注</h3><div class="setting-row"><div><label for="wrap-check">自动换行</label><small>编辑器与备注共享默认值 · 设计提案</small></div><input id="wrap-check" type="checkbox" checked></div><div class="setting-row"><div><label for="font-select">默认字号</label><small>集中管理，不在每个编辑器重复铺开</small></div><select id="font-select"><option>12 px</option><option selected>14 px</option><option>16 px</option><option>18 px</option></select></div><p class="setting-group-label">上下文入口</p><p class="muted" style="font-size:11px">标签旁的“更多”直达本分组。保存、查找、选区等编辑动作仍属于当前编辑器，不变成全局偏好。</p></section>
+      </div>
+      <footer class="settings-footer"><span>仅展示控件手感；更改不作用于内容、不保存。</span><button class="primary" data-close>关闭</button></footer>
+    </section>
+  </div>
+  <div id="command-overlay" class="overlay" hidden>
+    <section class="palette-surface" role="dialog" aria-modal="true" aria-labelledby="palette-title" tabindex="-1">
+      <h2 id="palette-title" class="sr-only">只读命令菜单</h2><div class="palette-search"><svg class="icon"><use href="#i-search"/></svg><input id="palette-input" placeholder="搜索文件或命令…" aria-label="搜索示例文件与命令" autocomplete="off"><button data-close aria-label="关闭命令菜单"><kbd>Esc</kbd></button></div>
+      <div class="palette-caption">工作台命令与示例文件</div><div class="command-list" id="command-list"></div><div class="palette-foot">搜索与设置入口可交互；其他命令只提示，不执行文件操作。</div>
+    </section>
+  </div>
+  <div id="toast" class="toast" role="status" hidden></div>
+</main>
+<aside class="prototype-review" aria-label="设计比较与推荐">
+  <p class="verdict" id="variant-summary" aria-live="polite"></p>
+  <p class="verdict"><strong>推荐 A</strong>：保留熟悉的停靠工作流，以最少结构迁移集中设置；借用 B 的上下文设置入口。C 更专注，但命令发现与导图/编辑器纵向争用需要验证。三者均为待验证设计判断。</p>
+</aside>
+<nav class="prototype-switcher" aria-label="一次性原型变体切换器">
+  <span class="switcher-tag">PROTOTYPE ONLY</span><button id="previous-variant" aria-label="上一个结构原型">←</button><span class="switcher-label" id="switcher-label"></span><button id="next-variant" aria-label="下一个结构原型">→</button><span class="switcher-count" id="switcher-count"></span><button class="variant-pick" data-variant="A" aria-pressed="true">A</button><button class="variant-pick" data-variant="B" aria-pressed="false">B</button><button class="variant-pick" data-variant="C" aria-pressed="false">C</button>
+</nav>
+<script>
+'use strict';
+const variants = {
+  A: {name:'精简命令栏', summary:'A · 顶部保留打开、重扫、备注、编辑与快速打开；低频设置进集中弹层，状态收到底栏。左导图 / 左下备注 / 右编辑器。代价：设置打开时暂时遮挡内容。'},
+  B: {name:'活动栏 + 设置抽屉', summary:'B · 左活动栏组织导图、备注和编辑；紧凑顶栏 + 右侧设置抽屉。导图占左侧全高，编辑与备注在右侧上下排列。代价：增加一条导航，抽屉会占用编辑侧视野。'},
+  C: {name:'沉浸工作区', summary:'C · 导图占据上方完整宽度，编辑器与备注并排停靠下方；低频动作进命令菜单，底部信息带承载状态。代价：可发现性较低，小高度窗口的代码空间更紧张。'}
+};
+const app = document.querySelector('#app');
+let variant = 'A';
+let activeOverlay = null;
+let returnFocus = null;
+let toastTimer;
+const settingsOverlay = document.querySelector('#settings-overlay');
+const commandOverlay = document.querySelector('#command-overlay');
+const paletteInput = document.querySelector('#palette-input');
+const commands = [
+  {label:'工作台设置', icon:'settings', key:'', settings:true},
+  {label:'打开目录', icon:'folder', key:''},
+  {label:'重扫', icon:'refresh', key:''},
+  {label:'收起全部', icon:'collapse', key:''},
+  {label:'适配导图', icon:'fit', key:''},
+  {label:'备注 · README.md', icon:'note', key:'⌘ E'},
+  {label:'编辑文件 · build.rs', icon:'code', key:'⌘ O'},
+  {label:'README.md', icon:'note', key:'示例文件'},
+  {label:'build.rs', icon:'code', key:'示例文件'}
+];
+function showToast(action) {
+  clearTimeout(toastTimer);
+  const toast = document.querySelector('#toast');
+  toast.textContent = action === '查看操作提示' ? '原生 App：单击展开一层 / 双击打开 / 空格预览。此 HTML 不实现这些动作。' : `只读原型：「${action}」为真实 App 动作位置示意，未执行。`;
+  toast.hidden = false;
+  toastTimer = setTimeout(() => { toast.hidden = true; }, 3800);
+}
+function closeOverlay(restoreFocus = true) {
+  if (!activeOverlay) return;
+  activeOverlay.hidden = true;
+  activeOverlay = null;
+  app.querySelectorAll('.settings-trigger').forEach(button => button.setAttribute('aria-expanded','false'));
+  setWorkspaceInert(false);
+  if (restoreFocus && returnFocus && returnFocus.isConnected) returnFocus.focus();
+}
+function setWorkspaceInert(inert) {
+  for (const element of app.children) {
+    if (!element.classList.contains('overlay') && element.id !== 'toast') element.inert = inert;
+  }
+}
+function openOverlay(overlay, trigger) {
+  closeOverlay(false);
+  returnFocus = trigger || document.activeElement;
+  activeOverlay = overlay;
+  overlay.hidden = false;
+  setWorkspaceInert(true);
+}
+function selectSettingsPage(page) {
+  document.querySelectorAll('.settings-nav [data-page]').forEach(button => {
+    const selected = button.dataset.page === page;
+    button.setAttribute('aria-selected',String(selected));
+    button.tabIndex = selected ? 0 : -1;
+  });
+  document.querySelectorAll('.settings-page').forEach(section => { section.hidden = section.id !== `page-${page}`; });
+}
+function openSettings(trigger, page = 'appearance') {
+  openOverlay(settingsOverlay, trigger);
+  selectSettingsPage(page);
+  document.querySelectorAll('.settings-trigger').forEach(button => button.setAttribute('aria-expanded','true'));
+  settingsOverlay.querySelector(`[data-page="${page}"]`).focus();
+}
+function renderCommands() {
+  const query = paletteInput.value.trim().toLowerCase();
+  const list = document.querySelector('#command-list');
+  list.replaceChildren();
+  commands.filter(command => command.label.toLowerCase().includes(query)).forEach(command => {
+    const button = document.createElement('button');
+    // All command metadata is a fixed local fixture; no external/user-provided markup.
+    button.innerHTML = `<svg class="icon" aria-hidden="true"><use href="#i-${command.icon}"/></svg><span>${command.label}</span><kbd>${command.key}</kbd>`;
+    button.addEventListener('click', () => {
+      const trigger = returnFocus;
+      closeOverlay();
+      if (command.settings) openSettings(trigger);
+      else showToast(command.label);
+    });
+    list.append(button);
+  });
+  if (!list.childElementCount) {
+    const empty = document.createElement('p');
+    empty.className = 'palette-empty';
+    empty.textContent = '没有匹配的示例命令或文件';
+    list.append(empty);
+  }
+}
+function openCommands(trigger) {
+  openOverlay(commandOverlay,trigger);
+  paletteInput.value = '';
+  renderCommands();
+  paletteInput.focus();
+}
+function setVariant(next, updateUrl = true) {
+  closeOverlay(false);
+  variant = Object.hasOwn(variants,next) ? next : 'A';
+  app.className = `app variant-${variant.toLowerCase()}`;
+  document.querySelector('#switcher-label').textContent = `${variant} · ${variants[variant].name}`;
+  document.querySelector('#switcher-count').textContent = `${['A','B','C'].indexOf(variant) + 1} / 3`;
+  document.querySelector('#variant-summary').textContent = variants[variant].summary;
+  document.querySelectorAll('[data-variant]').forEach(button => button.setAttribute('aria-pressed',String(button.dataset.variant === variant)));
+  document.querySelector('#command-label').textContent = variant === 'C' ? '命令菜单' : '快速打开';
+  document.querySelector('#command-key').textContent = variant === 'C' ? '⌘ K' : '⌘ P';
+  document.querySelector('.toolbar > .settings-trigger').hidden = variant === 'B';
+  document.querySelector('.settings-nav').setAttribute('aria-orientation', variant === 'B' ? 'horizontal' : 'vertical');
+  document.title = `THROWAWAY · ${variant} ${variants[variant].name} · FileMindMap`;
+  if (updateUrl) {
+    const url = new URL(location.href);
+    url.searchParams.set('variant',variant);
+    // Standalone file URLs support query-string navigation. No route or runtime is introduced.
+    history.replaceState(null,'',url);
+  }
+}
+function cycle(direction) {
+  const keys = ['A','B','C'];
+  setVariant(keys[(keys.indexOf(variant) + direction + keys.length) % keys.length]);
+}
+document.querySelector('#previous-variant').addEventListener('click',() => cycle(-1));
+document.querySelector('#next-variant').addEventListener('click',() => cycle(1));
+document.querySelectorAll('[data-variant]').forEach(button => button.addEventListener('click',() => setVariant(button.dataset.variant)));
+document.querySelectorAll('.settings-trigger').forEach(button => button.addEventListener('click',() => openSettings(button,button.dataset.settingsPage || 'appearance')));
+document.querySelectorAll('[data-page]').forEach(button => button.addEventListener('click',() => selectSettingsPage(button.dataset.page)));
+document.querySelector('.settings-nav').addEventListener('keydown',event => {
+  const horizontal = variant === 'B';
+  const previous = horizontal ? 'ArrowLeft' : 'ArrowUp';
+  const next = horizontal ? 'ArrowRight' : 'ArrowDown';
+  if (![previous,next,'Home','End'].includes(event.key)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const buttons = [...document.querySelectorAll('.settings-nav [data-page]')];
+  let index = buttons.indexOf(document.activeElement);
+  index = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (index + (event.key === next ? 1 : -1) + buttons.length) % buttons.length;
+  selectSettingsPage(buttons[index].dataset.page);
+  buttons[index].focus();
+});
+document.querySelector('#command-trigger').addEventListener('click',event => openCommands(event.currentTarget));
+document.querySelectorAll('[data-command]').forEach(button => button.addEventListener('click',() => openCommands(button)));
+document.querySelectorAll('[data-demo]').forEach(button => button.addEventListener('click',() => showToast(button.dataset.demo)));
+document.querySelectorAll('[data-close]').forEach(button => button.addEventListener('click',() => closeOverlay()));
+for (const overlay of [settingsOverlay,commandOverlay]) overlay.addEventListener('click',event => { if (event.target === overlay) closeOverlay(); });
+paletteInput.addEventListener('input',renderCommands);
+document.querySelector('#children-range').addEventListener('input',event => { document.querySelector('#children-value').textContent = event.target.value; });
+window.addEventListener('popstate',() => setVariant(new URLSearchParams(location.search).get('variant'),false));
+document.addEventListener('keydown',event => {
+  if (event.key === 'Escape' && activeOverlay) { event.preventDefault(); closeOverlay(); return; }
+  if (activeOverlay) {
+    if (event.key === 'Tab') {
+      const focusable = [...activeOverlay.querySelectorAll('button,input,select,[tabindex="0"]')].filter(element => !element.disabled && element.getClientRects().length);
+      const first = focusable[0], last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    }
+    return;
+  }
+  const target = event.target;
+  // Never steal caret/navigation keys from text inputs, editable regions, selects or IME.
+  if (event.isComposing || (target instanceof Element && (target.closest('input,textarea,select') || target.isContentEditable))) return;
+  if (event.metaKey || event.ctrlKey) {
+    if (event.key.toLowerCase() === (variant === 'C' ? 'k' : 'p')) { event.preventDefault(); openCommands(document.querySelector('#command-trigger')); }
+    return;
+  }
+  if (event.altKey || event.shiftKey) return;
+  if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); cycle(event.key === 'ArrowLeft' ? -1 : 1); }
+});
+setVariant(new URLSearchParams(location.search).get('variant'),false);
+</script>
+</body>
+</html>
