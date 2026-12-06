@@ -1,8 +1,9 @@
 use eframe::egui;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemeSel {
+    #[default]
     System,
     Light,
     Dark,
@@ -16,6 +17,14 @@ impl ThemeSel {
             Self::Dark => egui::ThemePreference::Dark,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StyleSel {
+    #[default]
+    HandDrawn,
+    Neutral,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -36,6 +45,8 @@ impl Default for EditorPreferences {
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Preferences {
     pub theme: ThemeSel,
+    #[serde(default)]
+    pub style: StyleSel,
     pub watch_on: bool,
     pub show_hidden: bool,
     pub max_children: usize,
@@ -47,6 +58,7 @@ impl Default for Preferences {
         let scan = crate::tree::ScanOpts::default();
         Self {
             theme: ThemeSel::System,
+            style: StyleSel::default(),
             watch_on: true,
             show_hidden: scan.show_hidden,
             max_children: scan.max_children,
@@ -73,7 +85,7 @@ pub fn show(ctx: &egui::Context, open: &mut bool, prefs: &mut Preferences, scale
     }
     let available = ctx.content_rect().size();
     let width = (available.x - 48.0).clamp(1.0, 480.0);
-    let height = (available.y - 104.0).clamp(1.0, 560.0);
+    let height = (available.y - 144.0).clamp(1.0, 560.0);
     let mut close = false;
     let id = egui::Id::unique("workbench_settings");
     let modal = egui::Modal::new(id)
@@ -88,6 +100,14 @@ pub fn show(ctx: &egui::Context, open: &mut bool, prefs: &mut Preferences, scale
                         .clicked();
                 });
             });
+            egui::ComboBox::from_label("界面缩放")
+                .width(ui.available_width().min(128.0))
+                .selected_text(format!("界面 {:.0}%", *scale * 100.0))
+                .show_ui(ui, |ui| {
+                    for value in [0.8, 1.0, 1.25, 1.5, 2.0] {
+                        ui.selectable_value(scale, value, format!("{:.0}%", value * 100.0));
+                    }
+                });
             ui.separator();
             egui::ScrollArea::vertical()
                 .id_salt("settings_content")
@@ -103,23 +123,17 @@ pub fn show(ctx: &egui::Context, open: &mut bool, prefs: &mut Preferences, scale
                     group.show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(egui::RichText::new("外观").strong());
+                        ui.label("界面风格");
+                        ui.horizontal_wrapped(|ui| {
+                            ui.selectable_value(&mut prefs.style, StyleSel::HandDrawn, "手绘");
+                            ui.selectable_value(&mut prefs.style, StyleSel::Neutral, "简约");
+                        });
+                        ui.label("明暗");
                         ui.horizontal_wrapped(|ui| {
                             ui.selectable_value(&mut prefs.theme, ThemeSel::Dark, "暗色");
                             ui.selectable_value(&mut prefs.theme, ThemeSel::Light, "亮色");
                             ui.selectable_value(&mut prefs.theme, ThemeSel::System, "系统");
                         });
-                        egui::ComboBox::from_label("界面缩放")
-                            .width(ui.available_width().min(128.0))
-                            .selected_text(format!("界面 {:.0}%", *scale * 100.0))
-                            .show_ui(ui, |ui| {
-                                for value in [0.8, 1.0, 1.25, 1.5, 2.0] {
-                                    ui.selectable_value(
-                                        scale,
-                                        value,
-                                        format!("{:.0}%", value * 100.0),
-                                    );
-                                }
-                            });
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new("界面缩放不改变导图缩放或文档字号").weak(),

@@ -436,7 +436,7 @@ fn workspace_toolbar_glyphs_match_isolated_editor_at_same_coordinates() {
         .with_pixels_per_point(2.0)
         .with_context_setup(|ctx| {
             crate::fonts::install(ctx);
-            crate::workbench_style::install(ctx);
+            crate::workbench_style::install(ctx, crate::settings::StyleSel::default());
         })
         .build_ui(move |ui| {
             ui.scope_builder(egui::UiBuilder::new().max_rect(pane), |ui| {
