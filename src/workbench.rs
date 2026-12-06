@@ -8,6 +8,7 @@ impl App {
     pub(super) fn preferences(&self) -> settings::Preferences {
         settings::Preferences {
             theme: self.theme,
+            style: self.style,
             watch_on: self.watch_on,
             show_hidden: self.opts.show_hidden,
             max_children: self.opts.max_children,
@@ -301,6 +302,7 @@ impl App {
         settings::show(ctx, &mut self.settings_open, &mut preferences, &mut scale);
         if preferences != previous {
             self.theme = preferences.theme;
+            self.style = preferences.style;
             self.editor_preferences = preferences.editor;
             self.apply_theme(ctx);
             if previous.watch_on != preferences.watch_on {

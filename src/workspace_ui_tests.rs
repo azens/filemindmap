@@ -350,7 +350,7 @@ fn map_content_clip(harness: &Harness<'_, App>) -> Rect {
 #[test]
 fn fresh_and_transitioned_two_x_toolbar_render_identically() {
     let _render_guard = crate::ui_test_support::rendering_guard();
-    // Compare the real toolbar pixels without treating agreement as native-renderer proof.
+    // Compare exact glyph geometry/coverage and readable pixels across DPI paths.
     let (_fresh_directory, mut fresh) = fixture_at(vec2(620.0, 400.0), 2.0);
     let (_transitioned_directory, mut transitioned) = fixture();
     transitioned.set_size(vec2(620.0, 400.0));
@@ -370,6 +370,8 @@ fn fresh_and_transitioned_two_x_toolbar_render_identically() {
     let transitioned_image = transitioned
         .render()
         .expect("render transitioned 2x toolbar");
+    let fresh_atlas = fresh.ctx.fonts_mut(|fonts| fonts.image());
+    let transitioned_atlas = transitioned.ctx.fonts_mut(|fonts| fonts.image());
     for label in ["保存", "查找", "设置", "更多"] {
         let fresh_controls: Vec<_> = fresh.get_all_by_label(label).collect();
         let transitioned_controls: Vec<_> = transitioned.get_all_by_label(label).collect();
@@ -381,21 +383,15 @@ fn fresh_and_transitioned_two_x_toolbar_render_identically() {
                 transitioned_control.rect(),
                 "{label} layout changes after a DPI transition"
             );
-            let min = (rect.min.to_vec2() * 2.0).floor();
-            let max = (rect.max.to_vec2() * 2.0).ceil();
-            let crop = |image: &image::RgbaImage| {
-                image::imageops::crop_imm(
-                    image,
-                    min.x as u32,
-                    min.y as u32,
-                    (max.x - min.x) as u32,
-                    (max.y - min.y) as u32,
-                )
-                .to_image()
-            };
-            assert!(
-                crop(&fresh_image) == crop(&transitioned_image),
-                "{label} glyph pixels differ between fresh and transitioned 2x rendering"
+            assert_exact_glyph_render(
+                label,
+                (painted_label(&fresh, label), &fresh_atlas, &fresh_image),
+                (
+                    painted_label(&transitioned, label),
+                    &transitioned_atlas,
+                    &transitioned_image,
+                ),
+                2.0,
             );
         }
     }
@@ -436,7 +432,7 @@ fn workspace_toolbar_glyphs_match_isolated_editor_at_same_coordinates() {
         .with_pixels_per_point(2.0)
         .with_context_setup(|ctx| {
             crate::fonts::install(ctx);
-            crate::workbench_style::install(ctx);
+            crate::workbench_style::install(ctx, crate::settings::StyleSel::default());
         })
         .build_ui(move |ui| {
             ui.scope_builder(egui::UiBuilder::new().max_rect(pane), |ui| {
@@ -460,150 +456,180 @@ fn workspace_toolbar_glyphs_match_isolated_editor_at_same_coordinates() {
     let reference_atlas = isolated.ctx.fonts_mut(|fonts| fonts.image());
     let mut relocated_glyphs = 0;
     for (label, text) in glyphs {
-        let reference_text = painted_label(&isolated, label);
-        let rect = text.visual_bounding_rect();
-        assert_eq!(rect, reference_text.visual_bounding_rect());
-        assert_eq!(text.pos, reference_text.pos, "{label} origin differs");
-        assert_eq!(text.angle, reference_text.angle, "{label} rotation differs");
-        assert_eq!(text.galley.rows.len(), reference_text.galley.rows.len());
-        for (row, baseline) in text.galley.rows.iter().zip(&reference_text.galley.rows) {
-            assert_eq!(row.pos, baseline.pos, "{label} row origin differs");
-            assert_eq!(row.size, baseline.size, "{label} row size differs");
-            assert_eq!(row.glyphs.len(), baseline.glyphs.len());
-            assert_eq!(row.visuals.mesh.indices, baseline.visuals.mesh.indices);
-            assert_eq!(
-                row.visuals.mesh.vertices.len(),
-                baseline.visuals.mesh.vertices.len()
-            );
-            for (vertex, expected) in row
-                .visuals
-                .mesh
-                .vertices
-                .iter()
-                .zip(&baseline.visuals.mesh.vertices)
-            {
-                assert_eq!(
-                    (
-                        (text.pos.to_vec2() + row.pos.to_vec2() + vertex.pos.to_vec2())
-                            * pixels_per_point,
-                        vertex.color,
-                    ),
-                    (
-                        (reference_text.pos.to_vec2()
-                            + baseline.pos.to_vec2()
-                            + expected.pos.to_vec2())
-                            * pixels_per_point,
-                        expected.color,
-                    ),
-                    "{label} physical glyph mesh differs"
-                );
-            }
-            for (glyph, expected) in row.glyphs.iter().zip(&baseline.glyphs) {
-                let actual_uv = glyph.uv_rect;
-                let expected_uv = expected.uv_rect;
-                relocated_glyphs += usize::from(actual_uv.min != expected_uv.min);
-                let dimensions =
-                    |uv: egui::epaint::text::UvRect| [uv.max[0] - uv.min[0], uv.max[1] - uv.min[1]];
-                let size = dimensions(actual_uv);
-                assert_eq!(
-                    size,
-                    dimensions(expected_uv),
-                    "{label} glyph bitmap size differs"
-                );
-                let mut actual_glyph = *glyph;
-                let mut expected_glyph = *expected;
-                actual_glyph.uv_rect.min = [0, 0];
-                actual_glyph.uv_rect.max = size;
-                expected_glyph.uv_rect.min = [0, 0];
-                expected_glyph.uv_rect.max = size;
-                assert_eq!(
-                    actual_glyph, expected_glyph,
-                    "{label} glyph geometry differs"
-                );
-                for y in 0..usize::from(size[1]) {
-                    for x in 0..usize::from(size[0]) {
-                        assert_eq!(
-                            workspace_atlas[(
-                                usize::from(actual_uv.min[0]) + x,
-                                usize::from(actual_uv.min[1]) + y,
-                            )],
-                            reference_atlas[(
-                                usize::from(expected_uv.min[0]) + x,
-                                usize::from(expected_uv.min[1]) + y,
-                            )],
-                            "{label} glyph {:?} coverage differs at texel ({x}, {y})",
-                            glyph.chr
-                        );
-                    }
-                }
-            }
-        }
-        assert_eq!(
-            text.galley.job.sections, reference_text.galley.job.sections,
-            "{label} text formatting differs in the docked editor"
-        );
-        assert_eq!(
+        relocated_glyphs += assert_exact_glyph_render(
+            label,
+            (&text, &workspace_atlas, &workspace_image),
             (
-                text.fallback_color,
-                text.override_text_color,
-                text.opacity_factor,
-                text.underline,
+                painted_label(&isolated, label),
+                &reference_atlas,
+                &reference,
             ),
-            (
-                reference_text.fallback_color,
-                reference_text.override_text_color,
-                reference_text.opacity_factor,
-                reference_text.underline,
-            ),
-            "{label} text paint differs in the docked editor"
+            pixels_per_point,
         );
-        let min = (rect.min.to_vec2() * pixels_per_point).floor();
-        let max = (rect.max.to_vec2() * pixels_per_point).ceil();
-        // Separate atlas allocations can round filtered RGB by one GPU byte.
-        // Exact physical meshes and atlas coverage above are the glyph contract;
-        // each actual frame must also show readable ink and real negative space.
-        let background = reference.get_pixel(min.x as u32 - 2, min.y as u32);
-        assert_eq!(
-            workspace_image.get_pixel(min.x as u32 - 2, min.y as u32),
-            background,
-            "{label} actual painted backgrounds differ"
-        );
-        let luminance = |pixel: &image::Rgba<u8>| {
-            let linear = |channel: u8| {
-                let value = f32::from(channel) / 255.0;
-                if value <= 0.04045 {
-                    value / 12.92
-                } else {
-                    ((value + 0.055) / 1.055).powf(2.4)
-                }
-            };
-            0.2126 * linear(pixel[0]) + 0.7152 * linear(pixel[1]) + 0.0722 * linear(pixel[2])
-        };
-        let background_luminance = luminance(background);
-        for (name, frame) in [("workspace", &workspace_image), ("isolated", &reference)] {
-            let mut has_background = false;
-            let mut strongest_contrast = 1.0_f32;
-            for y in min.y as u32..max.y as u32 {
-                for x in min.x as u32..max.x as u32 {
-                    let pixel = frame.get_pixel(x, y);
-                    assert_eq!(pixel[3], 255, "{name} {label} surface must be opaque");
-                    has_background |= pixel == background;
-                    let ink = luminance(pixel);
-                    let contrast = (ink.max(background_luminance) + 0.05)
-                        / (ink.min(background_luminance) + 0.05);
-                    strongest_contrast = strongest_contrast.max(contrast);
-                }
-            }
-            assert!(has_background, "{name} {label} has no negative space");
-            assert!(
-                strongest_contrast >= 4.5,
-                "{name} {label} has no readable ink: {strongest_contrast}:1"
-            );
-        }
     }
     eprintln!(
         "exact physical meshes and coverage match; {relocated_glyphs} glyphs use different atlas addresses"
     );
+}
+
+/// Compare physical ink geometry and exact atlas coverage, not atlas addresses.
+fn assert_exact_glyph_render(
+    label: &str,
+    actual: (
+        &egui::epaint::TextShape,
+        &egui::ColorImage,
+        &image::RgbaImage,
+    ),
+    expected: (
+        &egui::epaint::TextShape,
+        &egui::ColorImage,
+        &image::RgbaImage,
+    ),
+    pixels_per_point: f32,
+) -> usize {
+    let (text, workspace_atlas, workspace_image) = actual;
+    let (reference_text, reference_atlas, reference) = expected;
+    let mut relocated_glyphs = 0;
+    let rect = text.visual_bounding_rect();
+    assert_eq!(rect, reference_text.visual_bounding_rect());
+    assert_eq!(text.pos, reference_text.pos, "{label} origin differs");
+    assert_eq!(text.angle, reference_text.angle, "{label} rotation differs");
+    assert_eq!(text.galley.rows.len(), reference_text.galley.rows.len());
+    for (row, baseline) in text.galley.rows.iter().zip(&reference_text.galley.rows) {
+        assert_eq!(row.pos, baseline.pos, "{label} row origin differs");
+        assert_eq!(row.size, baseline.size, "{label} row size differs");
+        assert_eq!(row.glyphs.len(), baseline.glyphs.len());
+        assert_eq!(row.visuals.mesh.indices, baseline.visuals.mesh.indices);
+        assert_eq!(
+            row.visuals.mesh.vertices.len(),
+            baseline.visuals.mesh.vertices.len()
+        );
+        for (vertex, expected) in row
+            .visuals
+            .mesh
+            .vertices
+            .iter()
+            .zip(&baseline.visuals.mesh.vertices)
+        {
+            assert_eq!(
+                (
+                    (text.pos.to_vec2() + row.pos.to_vec2() + vertex.pos.to_vec2())
+                        * pixels_per_point,
+                    vertex.color,
+                ),
+                (
+                    (reference_text.pos.to_vec2()
+                        + baseline.pos.to_vec2()
+                        + expected.pos.to_vec2())
+                        * pixels_per_point,
+                    expected.color,
+                ),
+                "{label} physical glyph mesh differs"
+            );
+        }
+        for (glyph, expected) in row.glyphs.iter().zip(&baseline.glyphs) {
+            let actual_uv = glyph.uv_rect;
+            let expected_uv = expected.uv_rect;
+            relocated_glyphs += usize::from(actual_uv.min != expected_uv.min);
+            let dimensions =
+                |uv: egui::epaint::text::UvRect| [uv.max[0] - uv.min[0], uv.max[1] - uv.min[1]];
+            let size = dimensions(actual_uv);
+            assert_eq!(
+                size,
+                dimensions(expected_uv),
+                "{label} glyph bitmap size differs"
+            );
+            let mut actual_glyph = *glyph;
+            let mut expected_glyph = *expected;
+            actual_glyph.uv_rect.min = [0, 0];
+            actual_glyph.uv_rect.max = size;
+            expected_glyph.uv_rect.min = [0, 0];
+            expected_glyph.uv_rect.max = size;
+            assert_eq!(
+                actual_glyph, expected_glyph,
+                "{label} glyph geometry differs"
+            );
+            for y in 0..usize::from(size[1]) {
+                for x in 0..usize::from(size[0]) {
+                    assert_eq!(
+                        workspace_atlas[(
+                            usize::from(actual_uv.min[0]) + x,
+                            usize::from(actual_uv.min[1]) + y,
+                        )],
+                        reference_atlas[(
+                            usize::from(expected_uv.min[0]) + x,
+                            usize::from(expected_uv.min[1]) + y,
+                        )],
+                        "{label} glyph {:?} coverage differs at texel ({x}, {y})",
+                        glyph.chr
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(
+        text.galley.job.sections, reference_text.galley.job.sections,
+        "{label} text formatting differs in the docked editor"
+    );
+    assert_eq!(
+        (
+            text.fallback_color,
+            text.override_text_color,
+            text.opacity_factor,
+            text.underline,
+        ),
+        (
+            reference_text.fallback_color,
+            reference_text.override_text_color,
+            reference_text.opacity_factor,
+            reference_text.underline,
+        ),
+        "{label} text paint differs in the docked editor"
+    );
+    let min = (rect.min.to_vec2() * pixels_per_point).floor();
+    let max = (rect.max.to_vec2() * pixels_per_point).ceil();
+    // Separate atlas allocations can round filtered RGB by one GPU byte.
+    // Exact physical meshes and atlas coverage above are the glyph contract;
+    // each actual frame must also show readable ink and real negative space.
+    let background = reference.get_pixel(min.x as u32 - 2, min.y as u32);
+    assert_eq!(
+        workspace_image.get_pixel(min.x as u32 - 2, min.y as u32),
+        background,
+        "{label} actual painted backgrounds differ"
+    );
+    let luminance = |pixel: &image::Rgba<u8>| {
+        let linear = |channel: u8| {
+            let value = f32::from(channel) / 255.0;
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(pixel[0]) + 0.7152 * linear(pixel[1]) + 0.0722 * linear(pixel[2])
+    };
+    let background_luminance = luminance(background);
+    for (name, frame) in [("workspace", &workspace_image), ("isolated", &reference)] {
+        let mut has_background = false;
+        let mut strongest_contrast = 1.0_f32;
+        for y in min.y as u32..max.y as u32 {
+            for x in min.x as u32..max.x as u32 {
+                let pixel = frame.get_pixel(x, y);
+                assert_eq!(pixel[3], 255, "{name} {label} surface must be opaque");
+                has_background |= pixel == background;
+                let ink = luminance(pixel);
+                let contrast =
+                    (ink.max(background_luminance) + 0.05) / (ink.min(background_luminance) + 0.05);
+                strongest_contrast = strongest_contrast.max(contrast);
+            }
+        }
+        assert!(has_background, "{name} {label} has no negative space");
+        assert!(
+            strongest_contrast >= 4.5,
+            "{name} {label} has no readable ink: {strongest_contrast}:1"
+        );
+    }
+    relocated_glyphs
 }
 
 fn painted_label<'h, State>(

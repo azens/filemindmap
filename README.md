@@ -42,17 +42,19 @@ cargo run --release -- ~/某个目录
 
 ## 工作台与设置
 
-采用 [shadcn/ui 的 Neutral 视觉语言](https://ui.shadcn.com/docs/theming)：中性亮暗配色、细边框、小圆角、清晰的主次按钮和焦点状态。由原生 egui 绘制，不引入 React 或 WebView；系统字体、界面缩放和原生文件编辑保持不变。
+默认采用手绘风格：浅色纸张 / 深色黑板、稳定的双笔触线条与手绘卡片边框，正文保持清晰的系统字体。设置中可切换「手绘」与「简约」风格；简约沿用 [shadcn/ui Neutral 视觉语言](https://ui.shadcn.com/docs/theming)。两种风格均由原生 egui 绘制，不引入 React 或 WebView。
 
 顶部只保留「打开」「快速打开」「更多」「设置」。点击「打开」输入文件夹路径；重扫、收起、编辑选中文件和备注收在「更多」中，原有右键菜单和快捷键仍可用。
 
-「设置」或 Ctrl/Cmd+, 统一管理主题、界面缩放、自动更新、隐藏文件、每目录数量和编辑器显示。字号、自动换行对所有文件与备注生效；主题即时同步到编辑器、预览、工作区和原生窗口背景，全部偏好跨重启恢复。关闭设置返回原编辑器，Esc 不穿透关闭文档。
+「设置」或 Ctrl/Cmd+, 统一管理界面风格、明暗、界面缩放、自动更新、隐藏文件、每目录数量和编辑器显示。风格与明暗独立：新配置默认「手绘 + 系统」，也可手动选择「亮色」或「暗色」；已有明确的明暗选择会保留。风格、明暗、字号和自动换行即时应用并跨重启恢复；旧配置无需手动迁移。关闭设置返回原编辑器，Esc 不穿透关闭文档。
+
+[手绘亮色](docs/screenshots/handdrawn-light-headless.png) · [手绘暗色](docs/screenshots/handdrawn-dark-headless.png) · [风格与明暗设置](docs/screenshots/handdrawn-settings-headless.png)。均为实际 App 的无窗口渲染，非原生窗口截图。
 
 底部状态栏显示当前路径、已加载节点数、更新模式和界面缩放；窄窗口优先保留必要内容。长路径与错误可通过「详情」查看全文和复制目录路径，快捷键说明也在此处。配置保存失败另有恢复操作，不被常规状态覆盖。
 
 设计参考和结构选型见[工作台设计研究](docs/design/workbench-redesign.md)。
 
-[暗色工作台](docs/screenshots/workbench-dark-headless.png) · [亮色工作台](docs/screenshots/workbench-light-headless.png) · [统一设置](docs/screenshots/workbench-settings-headless.png)为实际 App 原始 headless 渲染；[窄屏高 DPI](docs/screenshots/workbench-narrow-2x-headless.png)为按 App 实际主题清屏色合成的 headless 图。均非原生窗口截图。
+简约风格参考：[暗色工作台](docs/screenshots/workbench-dark-headless.png) · [亮色工作台](docs/screenshots/workbench-light-headless.png) · [统一设置](docs/screenshots/workbench-settings-headless.png)为实际 App 原始 headless 渲染；[窄屏高 DPI](docs/screenshots/workbench-narrow-2x-headless.png)为按 App 实际主题清屏色合成的 headless 图。均非原生窗口截图。
 
 [亮色文档预览](docs/screenshots/theme-light-preview-headless.png) · [亮色代码编辑](docs/screenshots/theme-light-editor-headless.png) · [暗色文档预览](docs/screenshots/theme-dark-preview-headless.png) · [暗色代码编辑](docs/screenshots/theme-dark-editor-headless.png)。这些原始渲染的内容区由 App 自行绘制不透明主题底色，不以额外亮色合成背景掩盖透明问题。
 

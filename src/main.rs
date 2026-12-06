@@ -9,6 +9,7 @@ mod editor;
 mod file_io;
 mod file_search;
 mod fonts;
+mod hand_drawn;
 mod layout;
 mod navigation;
 mod notes;
@@ -204,7 +205,36 @@ struct Palette {
     root_text: Color32,
 }
 
-fn palette(dark: bool) -> Palette {
+fn palette(dark: bool, style: settings::StyleSel) -> Palette {
+    if style == settings::StyleSel::HandDrawn {
+        return if dark {
+            Palette {
+                canvas: Color32::from_rgb(24, 25, 27),
+                dot: Color32::from_rgb(52, 52, 48),
+                node_fill: Color32::from_rgb(31, 33, 36),
+                text: Color32::from_rgb(237, 232, 222),
+                meta: Color32::from_rgb(168, 160, 146),
+                stroke: Color32::from_rgb(91, 86, 78),
+                badge_fill: Color32::from_rgb(49, 48, 43),
+                badge_text: Color32::from_rgb(210, 201, 183),
+                selection: Color32::from_rgb(224, 213, 190),
+                root_text: Color32::from_rgb(36, 32, 27),
+            }
+        } else {
+            Palette {
+                canvas: Color32::from_rgb(252, 249, 242),
+                dot: Color32::from_rgb(218, 208, 191),
+                node_fill: Color32::from_rgb(255, 254, 249),
+                text: Color32::from_rgb(41, 37, 36),
+                meta: Color32::from_rgb(99, 88, 76),
+                stroke: Color32::from_rgb(177, 164, 144),
+                badge_fill: Color32::from_rgb(239, 232, 217),
+                badge_text: Color32::from_rgb(78, 66, 54),
+                selection: Color32::from_rgb(64, 56, 48),
+                root_text: Color32::from_gray(254),
+            }
+        };
+    }
     if dark {
         Palette {
             canvas: Color32::from_gray(10),
@@ -440,6 +470,7 @@ struct App {
     preview: PreviewState,
 
     theme: ThemeSel,
+    style: settings::StyleSel,
     watcher: Option<DirWatcher>,
     watch_on: bool,
     editors: editor::Editors,
@@ -564,6 +595,7 @@ impl App {
             toolbar_height: 0.0,
             preview: PreviewState::default(),
             theme: preferences.theme,
+            style: preferences.style,
             watcher: None,
             watch_on: preferences.watch_on,
             editors: editor::Editors::new(),
@@ -584,6 +616,7 @@ impl App {
 
     fn apply_theme(&self, ctx: &egui::Context) {
         ctx.set_theme(self.theme.pref());
+        workbench_style::install(ctx, self.style);
     }
 
     fn restart_watcher(&mut self) {
@@ -949,9 +982,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        if self.frames == 0 {
-            workbench_style::install(&ctx);
-        }
+        workbench_style::install(&ctx, self.style);
         let modal_at_start = self.modal_open();
         let popup_at_start = egui::Popup::is_any_open(&ctx);
         // Remember focus before pointer-down moves it onto a command button.
@@ -1191,7 +1222,7 @@ impl eframe::App for App {
         }
 
         let dark = ctx.theme() == egui::Theme::Dark;
-        let p = palette(dark);
+        let p = palette(dark, self.style);
         if self.last_canvas.is_some() && !self.modal_open() && !modal_at_start && !popup_at_start {
             self.zoom_bar(&ctx, &p);
         }
@@ -1218,7 +1249,7 @@ impl App {
     fn map_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let dark = ctx.theme() == egui::Theme::Dark;
-        let p = palette(dark);
+        let p = palette(dark, self.style);
         let canvas = ui.available_rect_before_wrap();
         if let Some(previous) = self.map_size {
             self.pan += (canvas.size() - previous) * 0.5;
@@ -1427,7 +1458,7 @@ impl App {
 
     fn preview_pane_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        let p = palette(ctx.theme() == egui::Theme::Dark);
+        let p = palette(ctx.theme() == egui::Theme::Dark, self.style);
         let mut close = false;
         let max_h = ui.available_height();
         let text_max = (max_h - 40.0).max(0.0);
@@ -1542,36 +1573,41 @@ impl App {
         }
 
         // 1. 分组容器
-        for n in nodes {
+        for (i, n) in nodes.iter().enumerate() {
             let Some(g) = n.group else { continue };
             let r = self.rect2screen(canvas, g);
             if !canvas.intersects(r) {
                 continue;
             }
             painter.rect_filled(r, px(GROUP_CORNER), pal.badge_fill);
-            painter.rect_stroke(
-                r,
-                px(GROUP_CORNER),
-                Stroke::new((1.0 * z).max(0.5), pal.stroke),
-                StrokeKind::Inside,
-            );
+            let stroke = Stroke::new((1.0 * z).max(0.5), pal.stroke);
+            if self.style == settings::StyleSel::HandDrawn {
+                hand_drawn::outline(&painter, r, stroke, i as u64, z);
+            } else {
+                painter.rect_stroke(r, px(GROUP_CORNER), stroke, StrokeKind::Inside);
+            }
         }
 
         // 2. 连线
         if z > 0.16 {
-            for n in nodes {
+            for (i, n) in nodes.iter().enumerate() {
                 let Some(pi) = n.parent else { continue };
                 let p = &nodes[pi];
                 let a = self.w2s(canvas, pos2(p.rect.max.x, p.rect.center().y));
                 let b = self.w2s(canvas, pos2(n.rect.min.x, n.rect.center().y));
                 let control = ((b.x - a.x) * 0.5).max(14.0 * z);
                 let color = pal.stroke;
-                painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
-                    [a, pos2(a.x + control, a.y), pos2(b.x - control, b.y), b],
-                    false,
-                    Color32::TRANSPARENT,
-                    Stroke::new((1.15 * z).max(0.6), color),
-                ));
+                let stroke = Stroke::new((1.15 * z).max(0.6), color);
+                if self.style == settings::StyleSel::HandDrawn {
+                    hand_drawn::connector(&painter, a, b, control, stroke, i as u64, z);
+                } else {
+                    painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                        [a, pos2(a.x + control, a.y), pos2(b.x - control, b.y), b],
+                        false,
+                        Color32::TRANSPARENT,
+                        stroke,
+                    ));
+                }
             }
         }
 
@@ -1605,15 +1641,16 @@ impl App {
             } else {
                 pal.stroke
             };
-            painter.rect_stroke(
-                rect,
-                px(CORNER),
-                Stroke::new(
-                    (if selected { 2.0 } else { 1.0 } * z).max(0.5),
-                    stroke_color,
-                ),
-                StrokeKind::Inside,
+            let stroke = Stroke::new(
+                (if selected { 2.0 } else { 1.0 } * z).max(0.5),
+                stroke_color,
             );
+            if self.style == settings::StyleSel::HandDrawn {
+                hand_drawn::outline(&painter, rect, stroke, i as u64, z);
+            }
+            if selected || self.style == settings::StyleSel::Neutral {
+                painter.rect_stroke(rect, px(CORNER), stroke, StrokeKind::Inside);
+            }
 
             // 有备注：右上角一个小圆点
             if self.notes.has(&n.path) {

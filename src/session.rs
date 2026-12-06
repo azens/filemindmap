@@ -185,12 +185,56 @@ mod tests {
     }
 
     #[test]
+    fn legacy_preferences_without_style_preserve_explicit_brightness() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        for theme in [
+            crate::settings::ThemeSel::Dark,
+            crate::settings::ThemeSel::Light,
+            crate::settings::ThemeSel::System,
+        ] {
+            let mut state = state(dir.path());
+            state.preferences = Preferences {
+                theme,
+                style: crate::settings::StyleSel::Neutral,
+                watch_on: false,
+                show_hidden: true,
+                max_children: 37,
+                editor: crate::settings::EditorPreferences {
+                    wrap: false,
+                    font_size: 19.0,
+                },
+            };
+            SessionStore::new(path.clone()).save(&state).unwrap();
+            let mut legacy: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            legacy["state"]["preferences"]
+                .as_object_mut()
+                .unwrap()
+                .remove("style");
+            std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+
+            let loaded = SessionStore::new(path.clone()).load().unwrap().unwrap();
+            assert_eq!(
+                loaded.preferences,
+                Preferences {
+                    style: crate::settings::StyleSel::HandDrawn,
+                    ..state.preferences
+                },
+            );
+            assert_eq!(loaded.root, state.root);
+            assert_eq!(loaded.ui_scale, state.ui_scale);
+        }
+    }
+
+    #[test]
     fn nondefault_preferences_roundtrip_through_public_store() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session.json");
         let mut state = state(dir.path());
         state.preferences = Preferences {
             theme: crate::settings::ThemeSel::Dark,
+            style: crate::settings::StyleSel::Neutral,
             watch_on: false,
             show_hidden: true,
             max_children: 120,
@@ -199,9 +243,18 @@ mod tests {
                 font_size: 24.0,
             },
         };
-        SessionStore::new(path.clone()).save(&state).unwrap();
-        let loaded = SessionStore::new(path).load().unwrap().unwrap();
-        assert_eq!(loaded.preferences, state.preferences);
+        for (style, encoded) in [
+            (crate::settings::StyleSel::Neutral, "neutral"),
+            (crate::settings::StyleSel::HandDrawn, "hand_drawn"),
+        ] {
+            state.preferences.style = style;
+            SessionStore::new(path.clone()).save(&state).unwrap();
+            let saved: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(saved["state"]["preferences"]["style"], encoded);
+            let loaded = SessionStore::new(path.clone()).load().unwrap().unwrap();
+            assert_eq!(loaded.preferences, state.preferences);
+        }
     }
 
     #[test]

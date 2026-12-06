@@ -568,23 +568,63 @@ fn preview_theme_switches_paint_readable_surfaces_and_native_backgrounds() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     app.run();
-    for (label, light, capture) in [
-        ("亮色", true, "theme-light-preview"),
-        ("暗色", false, "theme-dark-preview"),
-        ("亮色", true, "theme-light-preview-return"),
-    ] {
-        choose_theme(&mut app, label);
-        assert_preview_surface(&mut app, content, light, capture);
-    }
-    choose_theme(&mut app, "系统");
-    for (theme, light, capture) in [
-        (egui::Theme::Dark, false, "theme-system-dark-preview"),
-        (egui::Theme::Light, true, "theme-system-light-preview"),
-    ] {
+    // Fresh installs follow the OS before the user makes any appearance choice.
+    for (theme, light) in [(egui::Theme::Dark, false), (egui::Theme::Light, true)] {
         app.input_mut().system_theme = Some(theme);
         app.step();
         app.run();
-        assert_preview_surface(&mut app, content, light, capture);
+        assert_map_pen(&app, "README.md", true);
+        assert_preview_surface(
+            &mut app,
+            content,
+            light,
+            if light {
+                "handdrawn-default-system-light"
+            } else {
+                "handdrawn-default-system-dark"
+            },
+        );
+    }
+    for (style, slug, hand_drawn) in [("简约", "neutral", false), ("手绘", "handdrawn", true)] {
+        app.get_by_label("设置").click();
+        app.run();
+        app.get_by_label(style).click();
+        app.run();
+        crate::workspace_ui_tests::capture(&mut app, &format!("{slug}-settings"));
+        app.get_by_label("关闭设置").click();
+        app.run();
+        assert_map_pen(&app, "README.md", hand_drawn);
+        for (label, theme, light, brightness) in [
+            ("亮色", egui::Theme::Dark, true, "light"),
+            ("暗色", egui::Theme::Light, false, "dark"),
+        ] {
+            choose_theme(&mut app, label);
+            // Explicit brightness must ignore even a live, contrary OS change.
+            app.input_mut().system_theme = Some(theme);
+            app.step();
+            app.run();
+            assert_preview_surface(
+                &mut app,
+                content,
+                light,
+                &format!("{slug}-{brightness}-preview"),
+            );
+        }
+        choose_theme(&mut app, "系统");
+        for (theme, light, brightness) in [
+            (egui::Theme::Dark, false, "dark"),
+            (egui::Theme::Light, true, "light"),
+        ] {
+            app.input_mut().system_theme = Some(theme);
+            app.step();
+            app.run();
+            assert_preview_surface(
+                &mut app,
+                content,
+                light,
+                &format!("{slug}-system-{brightness}-preview"),
+            );
+        }
     }
     crate::workspace_ui_tests::capture(&mut app, "preview-2to1-open-light");
     app.get_by_label("关闭预览").click();
@@ -745,7 +785,13 @@ fn image_and_information_previews_and_selected_map_follow_appearance() {
             app
         });
     app.run();
-    for (label, light) in [("亮色", true), ("暗色", false)] {
+    for (style, slug, label, light) in [
+        ("手绘", "handdrawn", "亮色", true),
+        ("手绘", "handdrawn", "暗色", false),
+        ("简约", "neutral", "亮色", true),
+        ("简约", "neutral", "暗色", false),
+    ] {
+        choose_theme(&mut app, style);
         choose_theme(&mut app, label);
         select_map_file(&mut app, "project");
         assert_selected_map_card(&app, "project");
@@ -753,6 +799,7 @@ fn image_and_information_previews_and_selected_map_follow_appearance() {
         select_map_file(&mut app, "project");
         select_map_file(&mut app, "sample.png");
         assert_selected_map_card(&app, "sample.png");
+        assert_map_pen(&app, "sample.png", style == "手绘");
         app.key_press(Key::Space);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         let bounds = loop {
@@ -779,11 +826,7 @@ fn image_and_information_previews_and_selected_map_follow_appearance() {
             &mut app,
             "sample.png",
             light,
-            if light {
-                "theme-light-image"
-            } else {
-                "theme-dark-image"
-            },
+            &format!("{slug}-{}-image", if light { "light" } else { "dark" }),
         );
         let rendered = app.render().unwrap();
         let center = bounds.center() * app.ctx.pixels_per_point();
@@ -841,13 +884,163 @@ fn image_and_information_previews_and_selected_map_follow_appearance() {
             &mut app,
             &info,
             light,
-            if light {
-                "theme-light-info"
-            } else {
-                "theme-dark-info"
-            },
+            &format!("{slug}-{}-info", if light { "light" } else { "dark" }),
         );
         app.get_by_label("关闭预览").click();
         app.run();
+    }
+}
+
+/// Inspect the real map card's ink, not global widget-style implementation details.
+fn assert_map_pen(app: &Harness<'_, crate::App>, filename: &str, hand_drawn: bool) {
+    let map_top = app.get_by_label("思维导图").rect().bottom();
+    let bounds = app
+        .output()
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text)
+                if text.galley.text() == filename
+                    && text.visual_bounding_rect().top() >= map_top =>
+            {
+                Some(text.visual_bounding_rect())
+            }
+            _ => None,
+        })
+        .expect("real map filename");
+    let card = app
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) if rect.fill.is_opaque() && rect.rect.contains_rect(bounds) => {
+                Some(rect.rect)
+            }
+            _ => None,
+        })
+        .min_by(|a, b| a.area().total_cmp(&b.area()))
+        .expect("opaque map card");
+    let has_pen_edge = app.output().shapes.iter().any(|shape| {
+        let egui::Shape::Path(path) = &shape.shape else {
+            return false;
+        };
+        if !path.closed
+            || path.points.len() < 12
+            || !path
+                .points
+                .iter()
+                .all(|point| card.expand(2.0).contains(*point))
+        {
+            return false;
+        }
+        let top: Vec<f32> = path
+            .points
+            .iter()
+            .filter(|point| {
+                point.x > card.left() + card.width() * 0.2
+                    && point.x < card.right() - card.width() * 0.2
+                    && (point.y - card.top()).abs() < 2.0
+            })
+            .map(|point| point.y)
+            .collect();
+        let min = top.iter().copied().fold(f32::INFINITY, f32::min);
+        let max = top.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        max - min > 0.1
+    });
+    assert_eq!(
+        has_pen_edge, hand_drawn,
+        "the actual map outline must change with the chosen style"
+    );
+}
+
+#[test]
+fn style_and_brightness_survive_session_relaunch_without_losing_draft_focus_or_undo() {
+    let _guard = crate::ui_test_support::rendering_guard();
+    for (style_label, style) in [
+        ("简约", crate::settings::StyleSel::Neutral),
+        ("手绘", crate::settings::StyleSel::HandDrawn),
+    ] {
+        for (brightness_label, brightness) in [
+            ("亮色", crate::settings::ThemeSel::Light),
+            ("暗色", crate::settings::ThemeSel::Dark),
+            ("系统", crate::settings::ThemeSel::System),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path().join("project");
+            std::fs::create_dir(&root).unwrap();
+            let file = root.join("README.md");
+            let original = "# Original\n";
+            let draft = "# Retained draft\n";
+            std::fs::write(&file, original).unwrap();
+            let mut app = session_app(&root, directory.path(), vec2(1200.0, 800.0), 1.0);
+            app.get_by_label("文档内容").click();
+            app.run();
+            app.key_press_modifiers(Modifiers::COMMAND, Key::A);
+            app.event(egui::Event::Text(draft.into()));
+            app.run();
+            // Cross styles in both directions while retaining the same editor.
+            for label in [
+                if style_label == "手绘" {
+                    "简约"
+                } else {
+                    "手绘"
+                },
+                style_label,
+            ] {
+                app.get_by_label("设置").click();
+                app.run();
+                app.get_by_label(label).click();
+                app.run();
+                app.get_by_label(brightness_label).click();
+                app.run();
+                app.key_press(Key::Escape);
+                app.run();
+                assert_eq!(app.get_by_label("文档内容").value().as_deref(), Some(draft));
+                assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+            }
+            // No source click: settings must return keyboard focus and preserve undo.
+            app.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+            app.run();
+            assert_eq!(
+                app.get_by_label("文档内容").value().as_deref(),
+                Some(original)
+            );
+            app.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+            app.run();
+            assert_eq!(app.get_by_label("文档内容").value().as_deref(), Some(draft));
+            app.key_press_modifiers(Modifiers::COMMAND, Key::S);
+            app.run();
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), draft);
+            std::thread::sleep(std::time::Duration::from_millis(650));
+            app.step();
+            let saved = crate::session::SessionStore::new(directory.path().join("session.json"))
+                .load()
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved.preferences.style, style);
+            assert_eq!(saved.preferences.theme, brightness);
+            drop(app);
+            let mut restored = session_app(&root, directory.path(), vec2(1200.0, 800.0), 1.0);
+            assert_eq!(
+                restored.get_by_label("文档内容").value().as_deref(),
+                Some(draft)
+            );
+            assert_map_pen(
+                &restored,
+                "README.md",
+                style == crate::settings::StyleSel::HandDrawn,
+            );
+            for system_theme in [egui::Theme::Dark, egui::Theme::Light] {
+                restored.input_mut().system_theme = Some(system_theme);
+                restored.step();
+                restored.run();
+                let expected = match brightness {
+                    crate::settings::ThemeSel::Light => egui::Theme::Light,
+                    crate::settings::ThemeSel::Dark => egui::Theme::Dark,
+                    crate::settings::ThemeSel::System => system_theme,
+                };
+                assert_eq!(restored.ctx.theme(), expected);
+            }
+        }
     }
 }
