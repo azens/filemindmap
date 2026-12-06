@@ -42,12 +42,17 @@ fn fixture_at(size: egui::Vec2, pixels_per_point: f32) -> (TempDir, Harness<'sta
 }
 
 fn replace(harness: &mut Harness<'_, App>, old: &str, new: &str) {
-    harness.get_by_value(old).click();
+    let editor = harness.get_by_role_and_label(egui::Role::MultilineTextInput, "文档内容");
+    assert_eq!(editor.value().as_deref(), Some(old));
+    editor.click();
     harness.run();
     harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
     harness.event(egui::Event::Text(new.to_owned()));
     harness.run();
-    harness.get_by_value(new);
+    assert_eq!(
+        harness.get_by_label("文档内容").value().as_deref(),
+        Some(new)
+    );
 }
 
 pub(super) fn drag(harness: &mut Harness<'_, App>, label: &str, destination: Pos2) {
@@ -109,7 +114,6 @@ fn dragging_document_between_panes_preserves_unsaved_content() {
     );
     let moved = harness.get_by_label("alpha.txt").rect();
     assert!((moved.top() - harness.get_by_label("思维导图").rect().top()).abs() < 2.0);
-    assert!(moved.left() < harness.get_by_label("预览").rect().left());
     harness.get_by_value(EDITED);
 
     // Dropping near the lower edge splits the editor out beneath the map.
@@ -641,48 +645,110 @@ pub(super) fn painted_filename(harness: &Harness<'_, App>, name: &str) -> Rect {
 fn preview_open_and_close_returns_to_readable_map_without_losing_document() {
     let _render_guard = crate::ui_test_support::rendering_guard();
     let (directory, mut harness) = fixture();
-    let filename = painted_filename(&harness, "alpha.txt");
+    crate::session_ui_tests::open_file(&mut harness, "beta.txt", "beta document\n");
+    replace(&mut harness, "beta document\n", "unsaved beta document\n");
+    harness.get_by_label("alpha.txt").click();
+    harness.run();
+    replace(&mut harness, ORIGINAL, EDITED);
+    // Space in the editor remains text input, not a preview shortcut.
+    harness.key_press(Key::End);
+    harness.event(egui::Event::Text(" ".into()));
+    harness.key_press(Key::Space);
+    harness.run();
+    assert!(harness.query_by_label("预览").is_none());
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run();
+    harness.get_by_value(EDITED);
+
+    crate::workbench_ui_tests::select_map_file(&mut harness, "alpha.txt");
+    let full_map = map_content_clip(&harness);
     assert!(
-        filename.height() >= 10.0,
+        painted_filename(&harness, "alpha.txt").height() >= 10.0,
         "map filename remains readable at normal size"
     );
-    let position = filename.center();
-    harness.hover_at(position);
-    for pressed in [true, false] {
-        harness.event(egui::Event::PointerButton {
-            pos: position,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        });
-    }
-    harness.run();
-    harness.key_press(Key::Space);
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        harness.step();
-        if harness
-            .query_by_value(ORIGINAL.trim_end_matches('\n'))
-            .is_some()
-        {
-            break;
+    for close in [Some(Key::Space), None, Some(Key::Escape)] {
+        harness.key_press(Key::Space);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            harness.step();
+            if harness
+                .query_by_value(ORIGINAL.trim_end_matches('\n'))
+                .is_some()
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "preview must finish loading the actual file contents"
+            );
+            std::thread::sleep(Duration::from_millis(10));
         }
+        harness.run();
+        harness.get_by_label("预览");
+        harness.get_by_label("关闭预览");
+        let docked_map = map_content_clip(&harness);
         assert!(
-            Instant::now() < deadline,
-            "preview must finish loading the actual file contents"
+            docked_map.width() < full_map.width() - 100.0,
+            "opening a docked preview must reserve visible width"
         );
-        std::thread::sleep(Duration::from_millis(10));
+        if close == Some(Key::Space) {
+            capture(&mut harness, "preview-open-docked");
+        }
+        harness.get_by_value(EDITED);
+        if let Some(key) = close {
+            harness.key_press(key);
+        } else {
+            harness.get_by_label("关闭预览").click();
+        }
+        harness.run();
+        assert!(harness.query_by_label("预览").is_none());
+        assert!(harness.query_by_label("关闭预览").is_none());
+        assert!(harness.query_by_label("选中节点后按空格预览").is_none());
+        let reclaimed = map_content_clip(&harness);
+        assert!((reclaimed.min - full_map.min).length() < 1.0);
+        assert!((reclaimed.size() - full_map.size()).length() < 1.0);
+        assert!(
+            reclaimed.width() > docked_map.width() + 100.0,
+            "closing the preview must reclaim its docked width"
+        );
+        if close == Some(Key::Space) {
+            capture(&mut harness, "preview-closed-reclaimed");
+        }
+        painted_filename(&harness, "alpha.txt");
+        harness.get_by_value(EDITED);
+        harness.get_by_label("beta.txt");
+        assert_eq!(
+            std::fs::read_to_string(directory.path().join("workspace/beta.txt")).unwrap(),
+            "beta document\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(directory.path().join("workspace/alpha.txt")).unwrap(),
+            ORIGINAL
+        );
     }
+    harness.get_by_value(EDITED).click();
     harness.run();
-    harness.get_by_label("关闭预览").click();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     harness.run();
-    painted_filename(&harness, "alpha.txt");
     harness.get_by_value(ORIGINAL);
-    replace(&mut harness, ORIGINAL, EDITED);
+    harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    harness.run();
+    harness.get_by_value(EDITED);
     save(
         &mut harness,
         &directory.path().join("workspace/alpha.txt"),
         EDITED,
+    );
+    harness.get_by_label("beta.txt").click();
+    harness.run();
+    assert_eq!(
+        harness.get_by_label("文档内容").value().as_deref(),
+        Some("unsaved beta document\n")
+    );
+    save(
+        &mut harness,
+        &directory.path().join("workspace/beta.txt"),
+        "unsaved beta document\n",
     );
 }
 
@@ -713,6 +779,10 @@ fn second_app_restores_user_split_sizes_tab_order_and_editable_documents() {
     first.drop_at(divider - vec2(160.0, 0.0));
     first.run();
     assert!(first.get_by_value(EDITED).rect().width() > content.width() + 100.0);
+    crate::workbench_ui_tests::select_map_file(&mut first, "alpha.txt");
+    first.key_press(Key::Space);
+    first.run();
+    first.get_by_label("关闭预览");
     let map = map_content_clip(&first);
     drag(
         &mut first,
@@ -725,12 +795,19 @@ fn second_app_restores_user_split_sizes_tab_order_and_editable_documents() {
     );
     assert!(
         first.get_by_label("beta.txt").rect().left()
-            < first.get_by_label("alpha.txt").rect().left()
+            < first
+                .get_by_role_and_label(egui::Role::Button, "alpha.txt")
+                .rect()
+                .left()
     );
     first.get_by_value(EDITED);
     assert!(first.query_by_value("beta document\n").is_none());
-    let labels = ["思维导图", "预览", "beta.txt", "alpha.txt"];
-    let tabs_before = labels.map(|label| first.get_by_label(label).rect());
+    let labels = ["思维导图", "beta.txt", "alpha.txt"];
+    let tabs_before = labels.map(|label| {
+        first
+            .get_by_role_and_label(egui::Role::Button, label)
+            .rect()
+    });
     let document_before = first.get_by_value(EDITED).rect();
     let state_file = directory.path().join("saved-workspace.json");
     std::fs::write(
@@ -756,8 +833,12 @@ fn second_app_restores_user_split_sizes_tab_order_and_editable_documents() {
             app
         });
     second.run();
+    assert!(second.query_by_label("预览").is_none());
+    assert!(second.query_by_label("选中节点后按空格预览").is_none());
     for (label, expected) in labels.into_iter().zip(tabs_before) {
-        let actual = second.get_by_label(label).rect();
+        let actual = second
+            .get_by_role_and_label(egui::Role::Button, label)
+            .rect();
         assert!(
             (actual.min - expected.min).length() < 1.0,
             "{label}: {expected:?} -> {actual:?}"

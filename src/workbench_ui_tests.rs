@@ -582,7 +582,7 @@ fn preview_theme_switches_paint_readable_surfaces_and_native_backgrounds() {
     );
 }
 
-fn select_map_file(app: &mut Harness<'_, crate::App>, filename: &str) {
+pub(super) fn select_map_file(app: &mut Harness<'_, crate::App>, filename: &str) {
     let position = app
         .output()
         .shapes
