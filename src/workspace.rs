@@ -535,7 +535,7 @@ impl<F: FnMut(&mut egui::Ui, &mut Pane)> Behavior<Pane> for WorkspaceBehavior<'_
     }
 
     fn tab_bar_color(&self, visuals: &egui::Visuals) -> egui::Color32 {
-        visuals.panel_fill
+        visuals.faint_bg_color
     }
 
     fn tab_bg_color(

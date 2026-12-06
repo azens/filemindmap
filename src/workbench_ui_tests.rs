@@ -482,12 +482,14 @@ fn assert_preview_surface(
         },
         "preview surface must follow the selected appearance: {background:?}"
     );
-    let text = app
+    let (text, clip) = app
         .output()
         .shapes
         .iter()
         .find_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) if text.galley.text() == content => Some(text),
+            egui::Shape::Text(text) if text.galley.text() == content => {
+                Some((text, shape.clip_rect))
+            }
             _ => None,
         })
         .expect("real preview text must be painted");
@@ -499,8 +501,12 @@ fn assert_preview_surface(
         contrast >= 4.5,
         "preview text must be readable on its painted surface: {contrast}"
     );
-    let bounds = text.visual_bounding_rect();
+    let bounds = text.visual_bounding_rect().intersect(clip);
     let scale = app.ctx.pixels_per_point();
+    let bounds = bounds.intersect(egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(image.width() as f32, image.height() as f32) / scale,
+    ));
     let mut glyph_pixels = 0;
     for y in (bounds.top() * scale).ceil() as u32..(bounds.bottom() * scale).floor() as u32 {
         for x in (bounds.left() * scale).ceil() as u32..(bounds.right() * scale).floor() as u32 {
@@ -593,12 +599,16 @@ fn preview_theme_switches_paint_readable_surfaces_and_native_backgrounds() {
 }
 
 pub(super) fn select_map_file(app: &mut Harness<'_, crate::App>, filename: &str) {
+    let map_top = app.get_by_label("思维导图").rect().bottom();
     let position = app
         .output()
         .shapes
         .iter()
         .find_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) if text.galley.text() == filename => {
+            egui::Shape::Text(text)
+                if text.galley.text() == filename
+                    && text.visual_bounding_rect().top() >= map_top =>
+            {
                 Some(text.visual_bounding_rect().center())
             }
             _ => None,
@@ -617,12 +627,18 @@ pub(super) fn select_map_file(app: &mut Harness<'_, crate::App>, filename: &str)
 }
 
 fn assert_selected_map_card(app: &Harness<'_, crate::App>, filename: &str) {
+    let map_top = app.get_by_label("思维导图").rect().bottom();
     let name = app
         .output()
         .shapes
         .iter()
         .find_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) if text.galley.text() == filename => Some(text),
+            egui::Shape::Text(text)
+                if text.galley.text() == filename
+                    && text.visual_bounding_rect().top() >= map_top =>
+            {
+                Some(text)
+            }
             _ => None,
         })
         .expect("selected map filename must be painted");
@@ -654,6 +670,22 @@ fn assert_selected_map_card(app: &Harness<'_, crate::App>, filename: &str) {
     {
         let color = text.galley.job.sections[0].format.color;
         let foreground = luminance([color.r(), color.g(), color.b()]);
+        let surface = app
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect)
+                    if rect.fill.is_opaque()
+                        && rect.rect.contains_rect(text.visual_bounding_rect()) =>
+                {
+                    Some(rect)
+                }
+                _ => None,
+            })
+            .min_by(|left, right| left.rect.area().total_cmp(&right.rect.area()))
+            .expect("each label must have its actual painted background");
+        let background = luminance([surface.fill.r(), surface.fill.g(), surface.fill.b()]);
         let contrast = (foreground.max(background) + 0.05) / (foreground.min(background) + 0.05);
         assert!(
             contrast >= 4.5,
@@ -715,6 +747,10 @@ fn image_and_information_previews_and_selected_map_follow_appearance() {
     app.run();
     for (label, light) in [("亮色", true), ("暗色", false)] {
         choose_theme(&mut app, label);
+        select_map_file(&mut app, "project");
+        assert_selected_map_card(&app, "project");
+        // A directory click toggles expansion; reopen it before selecting files.
+        select_map_file(&mut app, "project");
         select_map_file(&mut app, "sample.png");
         assert_selected_map_card(&app, "sample.png");
         app.key_press(Key::Space);
