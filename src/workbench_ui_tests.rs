@@ -359,7 +359,11 @@ fn more_menu_escape_preserves_preview_and_dirty_editor_and_returns_save_focus() 
     }
     app.run();
     app.key_press(Key::Space);
-    app.run();
+    crate::navigation_ui_tests::wait_until(
+        &mut app,
+        "preview load before menu interaction",
+        |app| app.query_by_label("关闭预览").is_some() && app.query_by_value("加载中…").is_none(),
+    );
     app.get_by_label("关闭预览");
     app.get_by_label("文档内容").click();
     app.key_press_modifiers(Modifiers::COMMAND, Key::A);
