@@ -203,35 +203,41 @@ struct Palette {
     badge_text: Color32,
     selection: Color32,
     root_text: Color32,
+    primary_fill: Color32,
+    primary_hover: Color32,
 }
 
 fn palette(dark: bool, style: settings::StyleSel) -> Palette {
     if style == settings::StyleSel::HandDrawn {
         return if dark {
             Palette {
-                canvas: Color32::from_rgb(24, 25, 27),
-                dot: Color32::from_rgb(52, 52, 48),
-                node_fill: Color32::from_rgb(31, 33, 36),
-                text: Color32::from_rgb(237, 232, 222),
-                meta: Color32::from_rgb(168, 160, 146),
-                stroke: Color32::from_rgb(91, 86, 78),
-                badge_fill: Color32::from_rgb(49, 48, 43),
-                badge_text: Color32::from_rgb(210, 201, 183),
-                selection: Color32::from_rgb(224, 213, 190),
-                root_text: Color32::from_rgb(36, 32, 27),
+                canvas: Color32::from_rgb(23, 26, 31),
+                dot: Color32::from_rgb(48, 54, 63),
+                node_fill: Color32::from_rgb(30, 35, 42),
+                text: Color32::from_rgb(235, 238, 242),
+                meta: Color32::from_rgb(177, 185, 196),
+                stroke: Color32::from_rgb(92, 105, 119),
+                badge_fill: Color32::from_rgb(48, 53, 66),
+                badge_text: Color32::from_rgb(210, 215, 226),
+                selection: Color32::from_rgb(190, 205, 220),
+                root_text: Color32::from_rgb(24, 31, 41),
+                primary_fill: Color32::from_rgb(145, 164, 181),
+                primary_hover: Color32::from_rgb(166, 183, 197),
             }
         } else {
             Palette {
-                canvas: Color32::from_rgb(252, 249, 242),
-                dot: Color32::from_rgb(218, 208, 191),
-                node_fill: Color32::from_rgb(255, 254, 249),
-                text: Color32::from_rgb(41, 37, 36),
-                meta: Color32::from_rgb(99, 88, 76),
-                stroke: Color32::from_rgb(177, 164, 144),
-                badge_fill: Color32::from_rgb(239, 232, 217),
-                badge_text: Color32::from_rgb(78, 66, 54),
-                selection: Color32::from_rgb(64, 56, 48),
-                root_text: Color32::from_gray(254),
+                canvas: Color32::from_rgb(248, 249, 247),
+                dot: Color32::from_rgb(215, 221, 219),
+                node_fill: Color32::from_rgb(253, 254, 252),
+                text: Color32::from_rgb(43, 50, 60),
+                meta: Color32::from_rgb(92, 100, 112),
+                stroke: Color32::from_rgb(172, 182, 192),
+                badge_fill: Color32::from_rgb(231, 231, 239),
+                badge_text: Color32::from_rgb(79, 83, 102),
+                selection: Color32::from_rgb(69, 89, 109),
+                root_text: Color32::from_rgb(43, 50, 60),
+                primary_fill: Color32::from_rgb(190, 205, 215),
+                primary_hover: Color32::from_rgb(174, 194, 207),
             }
         };
     }
@@ -247,6 +253,8 @@ fn palette(dark: bool, style: settings::StyleSel) -> Palette {
             badge_text: Color32::from_gray(212),
             selection: Color32::from_gray(229),
             root_text: Color32::from_gray(23),
+            primary_fill: Color32::from_gray(229),
+            primary_hover: Color32::from_gray(212),
         }
     } else {
         Palette {
@@ -260,8 +268,33 @@ fn palette(dark: bool, style: settings::StyleSel) -> Palette {
             badge_text: Color32::from_gray(82),
             selection: Color32::from_gray(23),
             root_text: Color32::from_gray(250),
+            primary_fill: Color32::from_gray(23),
+            primary_hover: Color32::from_gray(38),
         }
     }
+}
+
+/// Muted branch surfaces; indices keep their family when appearance changes.
+fn pastel_branch(dark: bool, branch: usize) -> Color32 {
+    const LIGHT: [[u8; 3]; 6] = [
+        [218, 230, 235], // mist blue
+        [224, 232, 218], // sage
+        [237, 223, 225], // dusty rose
+        [229, 223, 238], // lavender
+        [239, 230, 216], // sand
+        [219, 233, 230], // sea glass
+    ];
+    const DARK: [[u8; 3]; 6] = [
+        [42, 55, 64],
+        [49, 59, 48],
+        [65, 49, 55],
+        [55, 49, 68],
+        [65, 57, 45],
+        [41, 60, 58],
+    ];
+    let colors = if dark { &DARK } else { &LIGHT };
+    let [r, g, b] = colors[branch % LIGHT.len()];
+    Color32::from_rgb(r, g, b)
 }
 
 fn theme_clear_color(visuals: &egui::Visuals) -> [f32; 4] {
@@ -1555,6 +1588,8 @@ impl App {
         let show_text = z > 0.5;
         let show_icon = z > 0.45;
         let px = |v: f32| v * z;
+        let hand_drawn = self.style == settings::StyleSel::HandDrawn;
+        let dark = ui.ctx().theme() == egui::Theme::Dark;
 
         // 点阵底纹：提示画布可拖动
         let step = 26.0 * z;
@@ -1579,7 +1614,12 @@ impl App {
             if !canvas.intersects(r) {
                 continue;
             }
-            painter.rect_filled(r, px(GROUP_CORNER), pal.badge_fill);
+            let group_fill = if hand_drawn {
+                pastel_branch(dark, n.branch)
+            } else {
+                pal.badge_fill
+            };
+            painter.rect_filled(r, px(GROUP_CORNER), group_fill);
             let stroke = Stroke::new((1.0 * z).max(0.5), pal.stroke);
             if self.style == settings::StyleSel::HandDrawn {
                 hand_drawn::outline(&painter, r, stroke, i as u64, z);
@@ -1618,13 +1658,19 @@ impl App {
                 continue;
             }
 
-            let branch = branch_color(n.branch);
+            let branch = if hand_drawn {
+                pastel_branch(dark, n.branch)
+            } else {
+                branch_color(n.branch)
+            };
             let selected = self.selected.as_deref() == Some(n.path.as_path());
             let hovered = self.hover == Some(i);
-            let root_color = pal.selection;
+            let root_color = pal.primary_fill;
 
             let fill = if n.depth == 0 {
                 root_color
+            } else if hand_drawn {
+                branch
             } else if hovered || (n.is_dir && n.expanded) {
                 pal.badge_fill
             } else {
@@ -1632,9 +1678,9 @@ impl App {
             };
 
             painter.rect_filled(rect, px(CORNER), fill);
-            let stroke_color = if selected && n.depth == 0 {
+            let stroke_color = if n.depth == 0 && (selected || (hand_drawn && hovered)) {
                 pal.root_text
-            } else if selected {
+            } else if selected || (hand_drawn && hovered) {
                 pal.selection
             } else if n.depth == 0 {
                 root_color
@@ -1648,7 +1694,7 @@ impl App {
             if self.style == settings::StyleSel::HandDrawn {
                 hand_drawn::outline(&painter, rect, stroke, i as u64, z);
             }
-            if selected || self.style == settings::StyleSel::Neutral {
+            if selected || (hand_drawn && hovered) || self.style == settings::StyleSel::Neutral {
                 painter.rect_stroke(rect, px(CORNER), stroke, StrokeKind::Inside);
             }
 

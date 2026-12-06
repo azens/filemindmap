@@ -93,11 +93,7 @@ pub(crate) fn primary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     let dark = ui.visuals().dark_mode;
     let palette = crate::palette(dark, selection);
     let foreground = palette.root_text;
-    let hovered = if selection == StyleSel::HandDrawn {
-        palette.text
-    } else {
-        Color32::from_gray(if dark { 212 } else { 38 })
-    };
+    let hovered = palette.primary_hover;
     let response = ui
         .scope(|ui| {
             let widgets = &mut ui.visuals_mut().widgets;
@@ -107,9 +103,9 @@ pub(crate) fn primary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
                 &mut widgets.active,
                 &mut widgets.open,
             ] {
-                widget.bg_fill = palette.selection;
-                widget.weak_bg_fill = palette.selection;
-                widget.bg_stroke = Stroke::new(1.0, palette.selection);
+                widget.bg_fill = palette.primary_fill;
+                widget.weak_bg_fill = palette.primary_fill;
+                widget.bg_stroke = Stroke::new(1.0, palette.primary_fill);
                 widget.fg_stroke = Stroke::new(1.0, foreground);
             }
             widgets.hovered.bg_fill = hovered;

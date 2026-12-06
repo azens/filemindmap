@@ -757,6 +757,104 @@ fn assert_selected_map_card(app: &Harness<'_, crate::App>, filename: &str) {
 }
 
 #[test]
+fn muted_branch_cards_remain_distinct_and_readable_in_both_appearances() {
+    let _guard = crate::ui_test_support::rendering_guard();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("项目笔记");
+    std::fs::create_dir(&root).unwrap();
+    let names = [
+        "01-项目.md",
+        "02-灵感.md",
+        "03-日记.md",
+        "04-研究.md",
+        "05-计划.md",
+        "06-资料.md",
+    ];
+    for name in names {
+        std::fs::write(root.join(name), "# Notes\n").unwrap();
+    }
+    let notes = directory.path().join("notes.json");
+    let mut app = Harness::builder()
+        .with_size(vec2(1200.0, 800.0))
+        .with_context_setup(crate::fonts::install)
+        .build_eframe(move |_| {
+            let mut app = crate::App::new(root);
+            app.notes = crate::notes::Notes::from_file(notes);
+            app.watch_on = false;
+            app.watcher = None;
+            app
+        });
+    app.run();
+    for (theme, light, capture) in [
+        ("亮色", true, "morandi-light"),
+        ("暗色", false, "morandi-dark"),
+    ] {
+        choose_theme(&mut app, theme);
+        let mut colors = std::collections::HashSet::new();
+        for name in names {
+            let position = app
+                .output()
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == name => {
+                        Some(text.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            app.hover_at(position);
+            app.run();
+            assert_selected_map_card(&app, name);
+            select_map_file(&mut app, name);
+            assert_selected_map_card(&app, name);
+            let text = app
+                .output()
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == name => Some(text),
+                    _ => None,
+                })
+                .unwrap();
+            let surface = app
+                .output()
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(rect)
+                        if rect.fill.is_opaque()
+                            && rect.rect.contains_rect(text.visual_bounding_rect()) =>
+                    {
+                        Some(rect)
+                    }
+                    _ => None,
+                })
+                .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
+                .unwrap();
+            let rgb = [surface.fill.r(), surface.fill.g(), surface.fill.b()];
+            let spread = rgb.iter().max().unwrap() - rgb.iter().min().unwrap();
+            assert!(
+                spread <= 40,
+                "card colors must remain grey-toned, not vivid: {rgb:?}"
+            );
+            assert!(if light {
+                luminance(rgb) > 0.65
+            } else {
+                luminance(rgb) < 0.1
+            });
+            colors.insert(rgb);
+        }
+        assert_eq!(
+            colors.len(),
+            names.len(),
+            "neighboring branches need distinct pastel families"
+        );
+        crate::workspace_ui_tests::capture(&mut app, capture);
+    }
+}
+
+#[test]
 fn image_and_information_previews_and_selected_map_follow_appearance() {
     let _guard = crate::ui_test_support::rendering_guard();
     let directory = tempfile::tempdir().unwrap();
