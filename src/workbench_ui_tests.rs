@@ -580,6 +580,12 @@ fn preview_theme_switches_paint_readable_surfaces_and_native_backgrounds() {
         app.run();
         assert_preview_surface(&mut app, content, light, capture);
     }
+    crate::workspace_ui_tests::capture(&mut app, "preview-2to1-open-light");
+    app.get_by_label("关闭预览").click();
+    app.run();
+    assert!(app.query_by_label("预览").is_none());
+    app.get_by_label("思维导图");
+    crate::workspace_ui_tests::capture(&mut app, "preview-closed-full-map-light");
     assert_eq!(
         std::fs::read_to_string(directory.path().join("project/README.md")).unwrap(),
         content

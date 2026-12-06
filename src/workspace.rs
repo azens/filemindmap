@@ -392,7 +392,13 @@ impl Workspace {
             };
             let preview = self.tree.tiles.insert_pane(Pane::Preview);
             let right = self.tree.tiles.insert_tab_tile(vec![preview]);
-            let split = self.tree.tiles.insert_horizontal_tile(vec![left, right]);
+            let split = self.tree.tiles.insert_container(Container::Linear(
+                egui_tiles::Linear::new_binary(
+                    egui_tiles::LinearDir::Horizontal,
+                    [left, right],
+                    2.0 / 3.0,
+                ),
+            ));
             if let Some(parent) = parent {
                 let Some(Tile::Container(container)) = self.tree.tiles.get_mut(parent) else {
                     unreachable!("workspace pane parent is a container");
@@ -671,6 +677,12 @@ mod tests {
     #[test]
     fn preview_opens_beside_map_and_closing_reclaims_only_its_split() {
         let mut workspace = Workspace::default();
+        let full_map = pane_rects(&mut workspace)["map"];
+        workspace.set_preview_visible(true);
+        let opened = pane_rects(&mut workspace);
+        assert!((opened["map"].width() - 2.0 * opened["preview"].width()).abs() < 2.0);
+        workspace.set_preview_visible(false);
+        assert_eq!(pane_rects(&mut workspace)["map"], full_map);
         workspace.open("/notes/first.md".into(), DocumentKind::Note);
         workspace.open("/notes/second.md".into(), DocumentKind::Note);
         let root = workspace.tree.root.unwrap();
@@ -695,6 +707,7 @@ mod tests {
         workspace.activate_main_pane(MainPane::Preview);
         let opened = pane_rects(&mut workspace);
         assert!(opened["map"].right() <= opened["preview"].left());
+        assert!((opened["map"].width() - 2.0 * opened["preview"].width()).abs() < 2.0);
         assert_eq!(opened["/notes/second.md"], before["/notes/second.md"]);
         assert!(opened["map"].width() < before["map"].width());
 

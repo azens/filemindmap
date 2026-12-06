@@ -691,6 +691,10 @@ fn preview_open_and_close_returns_to_readable_map_without_losing_document() {
             docked_map.width() < full_map.width() - 100.0,
             "opening a docked preview must reserve visible width"
         );
+        assert!(
+            (docked_map.width() - full_map.width() * (2.0 / 3.0)).abs() < 3.0,
+            "preview must reopen with two thirds of the main region reserved for the map"
+        );
         if close == Some(Key::Space) {
             capture(&mut harness, "preview-open-docked");
         }
