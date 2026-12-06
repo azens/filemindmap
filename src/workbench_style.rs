@@ -18,16 +18,7 @@ pub fn install(ctx: &egui::Context) {
         ctx.style_mut_of(theme, |style| {
             let dark = theme == egui::Theme::Dark;
             let palette = crate::palette(dark);
-            let accent = if dark {
-                Color32::from_rgb(120, 164, 236)
-            } else {
-                Color32::from_rgb(55, 98, 174)
-            };
-            let muted_text = if dark {
-                Color32::from_rgb(158, 170, 191)
-            } else {
-                Color32::from_rgb(82, 95, 117)
-            };
+            let primary = palette.selection;
 
             style.spacing.item_spacing = egui::vec2(8.0, 6.0);
             style.spacing.button_padding = egui::vec2(10.0, 5.0);
@@ -42,18 +33,18 @@ pub fn install(ctx: &egui::Context) {
             visuals.faint_bg_color = palette.badge_fill;
             visuals.text_edit_bg_color = Some(palette.node_fill);
             visuals.override_text_color = None;
-            visuals.weak_text_color = Some(muted_text);
-            visuals.hyperlink_color = accent;
-            visuals.window_corner_radius = CornerRadius::same(8);
+            visuals.weak_text_color = Some(palette.meta);
+            visuals.hyperlink_color = primary;
+            visuals.window_corner_radius = CornerRadius::same(6);
             visuals.menu_corner_radius = CornerRadius::same(6);
             visuals.window_stroke = Stroke::new(1.0, palette.stroke);
             visuals.selection.bg_fill = if dark {
-                Color32::from_rgb(38, 59, 96)
+                Color32::from_gray(64)
             } else {
-                Color32::from_rgb(214, 228, 250)
+                Color32::from_gray(212)
             };
             visuals.selection.stroke = Stroke::new(1.0, palette.text);
-            visuals.text_cursor.stroke = Stroke::new(1.5, accent);
+            visuals.text_cursor.stroke = Stroke::new(1.5, primary);
 
             let widgets = &mut visuals.widgets;
             for widget in [
@@ -75,11 +66,42 @@ pub fn install(ctx: &egui::Context) {
             widgets.inactive.bg_fill = palette.badge_fill;
             widgets.hovered.bg_fill = palette.badge_fill;
             widgets.hovered.weak_bg_fill = palette.badge_fill;
+            widgets.hovered.bg_stroke = Stroke::new(1.0, palette.stroke);
             widgets.active.bg_fill = palette.badge_fill;
             widgets.active.weak_bg_fill = palette.badge_fill;
-            widgets.active.bg_stroke = Stroke::new(1.0, accent);
+            widgets.active.bg_stroke = Stroke::new(1.5, primary);
             widgets.open.bg_fill = palette.badge_fill;
             widgets.open.weak_bg_fill = palette.badge_fill;
+            widgets.open.bg_stroke = Stroke::new(1.0, palette.stroke);
         });
     }
+}
+
+/// A high-emphasis native action, with inverse ink in both themes.
+pub(crate) fn primary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    ui.scope(|ui| {
+        let dark = ui.visuals().dark_mode;
+        let palette = crate::palette(dark);
+        let foreground = Color32::from_gray(if dark { 23 } else { 250 });
+        let hovered = Color32::from_gray(if dark { 212 } else { 38 });
+        let widgets = &mut ui.visuals_mut().widgets;
+        for widget in [
+            &mut widgets.inactive,
+            &mut widgets.hovered,
+            &mut widgets.active,
+            &mut widgets.open,
+        ] {
+            widget.bg_fill = palette.selection;
+            widget.weak_bg_fill = palette.selection;
+            widget.bg_stroke = Stroke::new(1.0, palette.selection);
+            widget.fg_stroke = Stroke::new(1.0, foreground);
+        }
+        widgets.hovered.bg_fill = hovered;
+        widgets.hovered.weak_bg_fill = hovered;
+        widgets.active.bg_fill = hovered;
+        widgets.active.weak_bg_fill = hovered;
+        widgets.active.bg_stroke = Stroke::new(1.5, palette.meta);
+        ui.button(egui::RichText::new(label).color(foreground))
+    })
+    .inner
 }

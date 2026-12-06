@@ -202,48 +202,40 @@ struct Palette {
     badge_text: Color32,
     selection: Color32,
     root_text: Color32,
-    group_a: f32,
 }
 
 fn palette(dark: bool) -> Palette {
     if dark {
         Palette {
-            canvas: Color32::from_rgb(13, 14, 19),
-            dot: Color32::from_rgba_unmultiplied(255, 255, 255, 9),
-            node_fill: Color32::from_rgb(24, 27, 35),
-            text: Color32::from_rgb(230, 235, 245),
-            meta: Color32::from_rgb(158, 170, 191),
-            stroke: Color32::from_rgb(47, 53, 68),
-            badge_fill: Color32::from_rgb(44, 50, 66),
-            badge_text: Color32::from_rgb(186, 196, 214),
-            selection: Color32::from_rgb(250, 252, 255),
-            root_text: Color32::WHITE,
-            group_a: 0.06,
+            canvas: Color32::from_gray(10),
+            dot: Color32::from_gray(38),
+            node_fill: Color32::from_gray(23),
+            text: Color32::from_gray(250),
+            meta: Color32::from_gray(163),
+            stroke: Color32::from_gray(48),
+            badge_fill: Color32::from_gray(38),
+            badge_text: Color32::from_gray(212),
+            selection: Color32::from_gray(229),
+            root_text: Color32::from_gray(23),
         }
     } else {
         Palette {
-            canvas: Color32::from_rgb(246, 247, 250),
-            dot: Color32::from_rgba_unmultiplied(20, 30, 50, 16),
+            canvas: Color32::WHITE,
+            dot: Color32::from_gray(229),
             node_fill: Color32::WHITE,
-            text: Color32::from_rgb(28, 33, 43),
-            meta: Color32::from_rgb(82, 95, 117),
-            stroke: Color32::from_rgb(214, 219, 229),
-            badge_fill: Color32::from_rgb(225, 229, 238),
-            badge_text: Color32::from_rgb(66, 76, 96),
-            selection: Color32::from_rgb(46, 62, 100),
-            root_text: Color32::WHITE,
-            group_a: 0.05,
+            text: Color32::from_gray(23),
+            meta: Color32::from_gray(100),
+            stroke: Color32::from_gray(229),
+            badge_fill: Color32::from_gray(245),
+            badge_text: Color32::from_gray(82),
+            selection: Color32::from_gray(23),
+            root_text: Color32::from_gray(250),
         }
     }
 }
 
 fn theme_clear_color(visuals: &egui::Visuals) -> [f32; 4] {
     visuals.panel_fill.to_normalized_gamma_f32()
-}
-
-fn mix(bg: Color32, fg: Color32, a: f32) -> Color32 {
-    let f = |x: u8, y: u8| (x as f32 * (1.0 - a) + y as f32 * a).round() as u8;
-    Color32::from_rgb(f(bg.r(), fg.r()), f(bg.g(), fg.g()), f(bg.b(), fg.b()))
 }
 
 fn kind_color(kind: Kind) -> Color32 {
@@ -1409,7 +1401,7 @@ impl App {
                 egui::Frame::NONE
                     .fill(p.node_fill)
                     .stroke(Stroke::new(1.0, p.stroke))
-                    .corner_radius(9.0)
+                    .corner_radius(6.0)
                     .inner_margin(egui::Margin::symmetric(7, 3))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -1473,7 +1465,7 @@ impl App {
                 ui.label(egui::RichText::new("加载中…").size(11.0).color(p.meta));
             });
         } else if let Some(e) = &self.preview.error {
-            ui.colored_label(Color32::from_rgb(236, 120, 120), e);
+            ui.colored_label(ui.visuals().error_fg_color, e);
         }
 
         match &self.preview.data {
@@ -1556,12 +1548,11 @@ impl App {
             if !canvas.intersects(r) {
                 continue;
             }
-            let c = branch_color(n.branch);
-            painter.rect_filled(r, px(GROUP_CORNER), mix(pal.canvas, c, pal.group_a));
+            painter.rect_filled(r, px(GROUP_CORNER), pal.badge_fill);
             painter.rect_stroke(
                 r,
                 px(GROUP_CORNER),
-                Stroke::new((1.0 * z).max(0.5), mix(pal.canvas, c, pal.group_a * 2.6)),
+                Stroke::new((1.0 * z).max(0.5), pal.stroke),
                 StrokeKind::Inside,
             );
         }
@@ -1574,7 +1565,7 @@ impl App {
                 let a = self.w2s(canvas, pos2(p.rect.max.x, p.rect.center().y));
                 let b = self.w2s(canvas, pos2(n.rect.min.x, n.rect.center().y));
                 let control = ((b.x - a.x) * 0.5).max(14.0 * z);
-                let color = mix(pal.canvas, branch_color(n.branch), 0.32);
+                let color = pal.stroke;
                 painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
                     [a, pos2(a.x + control, a.y), pos2(b.x - control, b.y), b],
                     false,
@@ -1594,36 +1585,23 @@ impl App {
             let branch = branch_color(n.branch);
             let selected = self.selected.as_deref() == Some(n.path.as_path());
             let hovered = self.hover == Some(i);
-            let root_color = Color32::from_rgb(94, 108, 214);
-            let branch = if n.depth == 0 { root_color } else { branch };
+            let root_color = pal.selection;
 
             let fill = if n.depth == 0 {
                 root_color
-            } else if n.is_dir {
-                let amount = if n.expanded { 0.14 } else { 0.0 };
-                let base = mix(pal.node_fill, branch, amount);
-                if hovered {
-                    mix(base, branch, 0.08)
-                } else {
-                    base
-                }
-            } else if hovered {
-                mix(pal.node_fill, Color32::from_rgb(96, 110, 140), 0.06)
+            } else if hovered || (n.is_dir && n.expanded) {
+                pal.badge_fill
             } else {
                 pal.node_fill
             };
 
             painter.rect_filled(rect, px(CORNER), fill);
-            let stroke_color = if selected {
+            let stroke_color = if selected && n.depth == 0 {
+                pal.root_text
+            } else if selected {
                 pal.selection
             } else if n.depth == 0 {
-                mix(branch, Color32::WHITE, 0.35)
-            } else if n.is_dir {
-                if n.expanded {
-                    mix(pal.canvas, branch, 0.42)
-                } else {
-                    pal.stroke
-                }
+                root_color
             } else {
                 pal.stroke
             };
@@ -1631,7 +1609,7 @@ impl App {
                 rect,
                 px(CORNER),
                 Stroke::new(
-                    (if selected { 1.4 } else { 1.0 } * z).max(0.5),
+                    (if selected { 2.0 } else { 1.0 } * z).max(0.5),
                     stroke_color,
                 ),
                 StrokeKind::Inside,
@@ -1639,7 +1617,7 @@ impl App {
 
             // 有备注：右上角一个小圆点
             if self.notes.has(&n.path) {
-                let c = if pal.dot.a() > 20 {
+                let c = if pal.canvas.r() < 128 {
                     Color32::from_rgb(240, 186, 90)
                 } else {
                     Color32::from_rgb(214, 152, 42)
@@ -1670,9 +1648,9 @@ impl App {
             // 图标
             if show_icon {
                 let icon_color = if n.depth == 0 {
-                    mix(branch, Color32::WHITE, 0.75)
+                    pal.root_text
                 } else if n.is_dir {
-                    branch
+                    pal.meta
                 } else {
                     kind_color(n.kind)
                 };
@@ -1713,7 +1691,11 @@ impl App {
                         Align2::RIGHT_CENTER,
                         "›",
                         FontId::proportional(14.0 * z),
-                        branch,
+                        if n.depth == 0 {
+                            pal.root_text
+                        } else {
+                            pal.meta
+                        },
                     );
                     continue;
                 }
@@ -1773,13 +1755,17 @@ impl App {
                 egui::Frame::NONE
                     .fill(pal.node_fill)
                     .stroke(Stroke::new(1.0, pal.stroke))
-                    .corner_radius(10.0)
+                    .corner_radius(6.0)
                     .inner_margin(egui::Margin::symmetric(5, 5))
                     .shadow(egui::epaint::Shadow {
                         offset: [0, 6],
                         blur: 22,
                         spread: 0,
-                        color: Color32::from_black_alpha(if pal.dot.a() > 20 { 90 } else { 30 }),
+                        color: Color32::from_black_alpha(if ctx.theme() == egui::Theme::Dark {
+                            90
+                        } else {
+                            30
+                        }),
                     })
                     .show(ui, |ui| {
                         ui.set_width(width - 10.0);
@@ -1903,19 +1889,14 @@ fn menu_item(ui: &mut egui::Ui, pal: &Palette, label: &str, hint: &str) -> bool 
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
     let hot = resp.hovered();
     if hot {
-        ui.painter()
-            .rect_filled(rect, 6.0, pal.badge_fill.gamma_multiply(1.15));
+        ui.painter().rect_filled(rect, 6.0, pal.badge_fill);
     }
     ui.painter().text(
         pos2(rect.min.x + 8.0, rect.center().y),
         Align2::LEFT_CENTER,
         label,
         FontId::proportional(12.5),
-        if hot {
-            pal.text
-        } else {
-            pal.text.gamma_multiply(0.9)
-        },
+        pal.text,
     );
     if !hint.is_empty() {
         ui.painter().text(

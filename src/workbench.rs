@@ -44,11 +44,13 @@ impl App {
             if self.closing_window || self.modal_open() || modal_at_start {
                 ui.disable();
             }
+            // Ghost controls stay compact; input fields elsewhere retain their borders.
+            ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::NONE;
+            ui.visuals_mut().widgets.hovered.bg_stroke = egui::Stroke::NONE;
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.add_space(lead);
-                if ui
-                    .button("打开")
+                if crate::workbench_style::primary_button(ui, "打开")
                     .on_hover_text("切换工作区文件夹")
                     .clicked()
                 {
@@ -59,7 +61,7 @@ impl App {
                     self.menu = None;
                 }
                 if ui
-                    .button("快速打开")
+                    .add(egui::Button::new("快速打开").frame_when_inactive(false))
                     .on_hover_text("按名称或路径打开文件（Ctrl/Cmd+P）")
                     .clicked()
                 {
@@ -67,7 +69,7 @@ impl App {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
-                        .button("设置")
+                        .add(egui::Button::new("设置").frame_when_inactive(false))
                         .on_hover_text("工作台偏好（Ctrl/Cmd+,）")
                         .clicked()
                     {
@@ -150,14 +152,20 @@ impl App {
         ui.separator();
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(self.navigation.can_back(), egui::Button::new("后退"))
+                .add_enabled(
+                    self.navigation.can_back(),
+                    egui::Button::new("后退").frame_when_inactive(false),
+                )
                 .on_hover_text("返回上一个工作区（Alt+←）")
                 .clicked()
             {
                 request = Some(crate::navigation::Request::Back);
             }
             if ui
-                .add_enabled(self.navigation.can_forward(), egui::Button::new("前进"))
+                .add_enabled(
+                    self.navigation.can_forward(),
+                    egui::Button::new("前进").frame_when_inactive(false),
+                )
                 .on_hover_text("前往下一个工作区（Alt+→）")
                 .clicked()
             {
@@ -183,7 +191,10 @@ impl App {
                             let current = *ancestor == self.root;
                             let response = ui
                                 .push_id(ancestor, |ui| {
-                                    ui.add_enabled(!current, egui::Button::new(label))
+                                    ui.add_enabled(
+                                        !current,
+                                        egui::Button::new(label).frame_when_inactive(false),
+                                    )
                                 })
                                 .inner
                                 .on_hover_text(format!(
@@ -221,6 +232,8 @@ impl App {
                 if self.modal_open() || modal_at_start {
                     ui.disable();
                 }
+                ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::NONE;
+                ui.visuals_mut().widgets.hovered.bg_stroke = egui::Stroke::NONE;
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.weak(format!("界面 {:.0}%", scale * 100.0));
@@ -241,7 +254,10 @@ impl App {
                             ui.separator();
                             ui.weak(format!("已加载 {} 个节点", self.node_count));
                         }
-                        if ui.small_button("详情").clicked() {
+                        if ui
+                            .add(egui::Button::new("详情").small().frame_when_inactive(false))
+                            .clicked()
+                        {
                             self.modal_return_focus = previous_focus;
                             self.details_open = true;
                         }
@@ -312,7 +328,7 @@ impl App {
             let modal = egui::Modal::new(egui::Id::unique("open_directory")).show(ctx, |ui| {
                 ui.set_width((ctx.content_rect().width() - 48.0).clamp(1.0, 480.0));
                 ui.heading("打开工作区");
-                ui.label("输入文件夹路径");
+                ui.weak("输入文件夹路径");
                 let response = ui
                     .add(
                         egui::TextEdit::singleline(&mut self.path_input)
@@ -322,14 +338,18 @@ impl App {
                     .accessible_name("文件夹路径");
                 let submit =
                     response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                ui.horizontal(|ui| {
-                    if ui.button("打开文件夹").clicked() || submit {
+                ui.horizontal_wrapped(|ui| {
+                    if crate::workbench_style::primary_button(ui, "打开文件夹").clicked() || submit
+                    {
                         let path = PathBuf::from(expand_tilde(self.path_input.trim()));
                         if self.change_root(path) {
                             close = true;
                         }
                     }
-                    if ui.button("取消打开").clicked() {
+                    if ui
+                        .add(egui::Button::new("取消打开").frame_when_inactive(false))
+                        .clicked()
+                    {
                         close = true;
                     }
                 });
@@ -349,10 +369,10 @@ impl App {
                 egui::ScrollArea::vertical()
                     .max_height((ctx.content_rect().height() - 160.0).max(40.0))
                     .show(ui, |ui| {
-                        ui.label("工作区目录");
+                        ui.weak("工作区目录");
                         ui.add(egui::Label::new(self.root.to_string_lossy()).wrap());
                         if let Some(path) = &self.selected {
-                            ui.label("选中路径");
+                            ui.weak("选中路径");
                             ui.add(egui::Label::new(path.to_string_lossy()).wrap());
                         }
                         if let Some(error) = &self.error {
@@ -365,11 +385,17 @@ impl App {
                         ui.label("Ctrl/Cmd+S 保存 · Ctrl/Cmd+F 查找");
                         ui.label("单击展开目录 · 双击目录设为根 · 右键打开原始目录 · 空格预览");
                     });
-                ui.horizontal(|ui| {
-                    if ui.button("复制目录路径").clicked() {
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add(egui::Button::new("复制目录路径").frame_when_inactive(false))
+                        .clicked()
+                    {
                         ctx.copy_text(self.root.display().to_string());
                     }
-                    if ui.button("关闭信息").clicked() {
+                    if ui
+                        .add(egui::Button::new("关闭信息").frame_when_inactive(false))
+                        .clicked()
+                    {
                         close = true;
                     }
                 });

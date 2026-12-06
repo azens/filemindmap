@@ -373,8 +373,11 @@ impl Editors {
         if close_requested {
             ui.ctx().request_repaint();
         }
-        ui.horizontal(|ui| {
-            if ui.add(egui::Button::new("保存").frame(false)).clicked() {
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add(egui::Button::new("保存").frame_when_inactive(false))
+                .clicked()
+            {
                 doc.request_save();
             }
             ui.weak(if doc.dirty() {
@@ -394,15 +397,21 @@ impl Editors {
                 } else {
                     "文件有未保存的更改"
                 });
-                if ui.button("保存并关闭").clicked() {
+                if crate::workbench_style::primary_button(ui, "保存并关闭").clicked() {
                     doc.request_save();
                 }
-                if ui.button("放弃更改").clicked() {
+                if ui
+                    .add(egui::Button::new("放弃更改").frame_when_inactive(false))
+                    .clicked()
+                {
                     doc.discard = true;
                     doc.save_requested = false;
                     ui.ctx().request_repaint();
                 }
-                if ui.button("取消").clicked() {
+                if ui
+                    .add(egui::Button::new("取消").frame_when_inactive(false))
+                    .clicked()
+                {
                     doc.closing = false;
                     self.close_cancelled = true;
                 }
@@ -425,7 +434,11 @@ impl Editors {
                 if response.changed() {
                     doc.search_from = 0;
                 }
-                if ui.button("下一个").clicked() && !doc.query.is_empty() {
+                if ui
+                    .add(egui::Button::new("下一个").frame_when_inactive(false))
+                    .clicked()
+                    && !doc.query.is_empty()
+                {
                     let start = doc.search_from.min(doc.text.len());
                     let found = doc.text[start..]
                         .find(&doc.query)
@@ -453,7 +466,10 @@ impl Editors {
                     )
                     .accessible_name("替换为");
                     if ui
-                        .add_enabled(!doc.query.is_empty(), egui::Button::new("全部替换"))
+                        .add_enabled(
+                            !doc.query.is_empty(),
+                            egui::Button::new("全部替换").frame_when_inactive(false),
+                        )
                         .clicked()
                         && doc.text.contains(&doc.query)
                     {
