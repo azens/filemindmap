@@ -65,6 +65,56 @@ fn assert_root(harness: &mut Harness<'_, App>, root: &Path) {
 }
 
 #[test]
+fn preview_pane_only_returns_after_a_new_preview_request_on_relaunch() {
+    let _guard = crate::ui_test_support::rendering_guard();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("workspace");
+    std::fs::create_dir(&root).unwrap();
+    const CONTENT: &str = "preview survives as a file\nnot as an empty pane\n";
+    std::fs::write(root.join("alpha.txt"), CONTENT).unwrap();
+    let session_file = directory.path().join("session.json");
+    let notes_file = directory.path().join("notes.json");
+    let mut first = launch(
+        Some(root.clone()),
+        root.clone(),
+        session_file.clone(),
+        notes_file.clone(),
+    );
+    assert!(first.query_by_label("预览").is_none());
+    first.key_press(egui::Key::Space);
+    first.run();
+    assert!(first.query_by_label("预览").is_none());
+    assert!(first.query_by_label("选中节点后按空格预览").is_none());
+    open_file(&mut first, "alpha.txt", CONTENT);
+    crate::workbench_ui_tests::select_map_file(&mut first, "alpha.txt");
+    first.key_press(egui::Key::Space);
+    crate::navigation_ui_tests::wait_until(&mut first, "actual preview content", |app| {
+        app.query_by_value(CONTENT.trim_end()).is_some()
+    });
+    first.get_by_label("关闭预览");
+    request_close(&mut first);
+    wait_for_close_command(&mut first);
+    drop(first);
+
+    let mut restored = launch(None, root, session_file, notes_file);
+    restored.get_by_value(CONTENT);
+    assert!(restored.query_by_label("预览").is_none());
+    assert!(restored.query_by_label("关闭预览").is_none());
+    assert!(restored.query_by_label("选中节点后按空格预览").is_none());
+    crate::workbench_ui_tests::select_map_file(&mut restored, "alpha.txt");
+    restored.key_press(egui::Key::Space);
+    crate::navigation_ui_tests::wait_until(&mut restored, "new preview after relaunch", |app| {
+        app.query_by_value(CONTENT.trim_end()).is_some()
+    });
+    restored.get_by_label("关闭预览");
+    restored.get_by_value(CONTENT);
+    restored.key_press(egui::Key::Escape);
+    restored.run();
+    assert!(restored.query_by_label("预览").is_none());
+    restored.get_by_value(CONTENT);
+}
+
+#[test]
 fn relaunch_restores_recent_root_and_interface_scale() {
     let _guard = crate::ui_test_support::rendering_guard();
     let directory = tempfile::tempdir().unwrap();
@@ -92,7 +142,7 @@ fn relaunch_restores_recent_root_and_interface_scale() {
     crate::workspace_ui_tests::capture(&mut restored, "session-restored-root-scale");
 }
 
-fn open_file(harness: &mut Harness<'_, App>, name: &str, content: &str) {
+pub(super) fn open_file(harness: &mut Harness<'_, App>, name: &str, content: &str) {
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
     harness.step();
     harness.event(egui::Event::Text(name.to_owned()));

@@ -153,7 +153,6 @@ fn main() -> eframe::Result {
             if let Ok(p) = std::env::var("FMM_PREVIEW") {
                 app.selected = Some(PathBuf::from(&p));
                 app.open_preview(PathBuf::from(p), &cc.egui_ctx);
-                app.pending_main_pane = Some(workspace::MainPane::Preview);
             }
             Ok(Box::new(app))
         }),
@@ -736,10 +735,17 @@ impl App {
         self.preview.texture = None;
         self.preview.error = None;
         self.preview.rx = Some(preview::spawn(path, ctx.clone()));
+        if let Some(workspace) = &mut self.workspace {
+            workspace.set_preview_visible(true);
+        }
+        self.pending_main_pane = Some(workspace::MainPane::Preview);
     }
 
     fn close_preview(&mut self) {
         self.preview = PreviewState::default();
+        if let Some(workspace) = &mut self.workspace {
+            workspace.set_preview_visible(false);
+        }
         self.pending_main_pane = Some(workspace::MainPane::Map);
     }
 
@@ -1094,7 +1100,10 @@ impl eframe::App for App {
         self.last_canvas = None;
         self.hover = None;
         let mut workspace = self.workspace.take().expect("workspace outside render");
-        if let Some(pane) = self.pending_main_pane.take() {
+        workspace.set_preview_visible(self.preview.open);
+        if let Some(pane) = self.pending_main_pane.take()
+            && (!matches!(pane, workspace::MainPane::Preview) || self.preview.open)
+        {
             workspace.activate_main_pane(pane);
         }
         if let Some(id) = self.editors.pending_close() {
@@ -1116,6 +1125,7 @@ impl eframe::App for App {
                 })
             })
             .inner;
+        workspace.set_preview_visible(self.preview.open);
 
         for id in output.close {
             if self.editors.contains(id) {
@@ -1386,7 +1396,6 @@ impl App {
                 self.close_preview();
             } else if let Some(p) = self.selected.clone() {
                 self.open_preview(p, ctx);
-                self.pending_main_pane = Some(workspace::MainPane::Preview);
             }
         }
     }
@@ -1427,12 +1436,6 @@ impl App {
     fn preview_pane_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let p = palette(ctx.theme() == egui::Theme::Dark);
-        if !self.preview.open {
-            ui.centered_and_justified(|ui| {
-                ui.label("选中节点后按空格预览");
-            });
-            return;
-        }
         let mut close = false;
         let max_h = ui.available_height();
         let text_max = (max_h - 40.0).max(0.0);

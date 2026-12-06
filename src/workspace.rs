@@ -141,9 +141,9 @@ impl<'de> serde::Deserialize<'de> for WorkspaceState {
                 }
             }
         }
-        if visited.len() != saved.tiles.tiles.len() || maps != 1 || previews != 1 {
+        if visited.len() != saved.tiles.tiles.len() || maps != 1 || previews > 1 {
             return Err(invalid(
-                "workspace must contain one connected map and preview",
+                "workspace must contain one connected map and at most one preview",
             ));
         }
         let mut tiles = Tiles::default();
@@ -185,8 +185,7 @@ impl Default for Workspace {
     fn default() -> Self {
         let mut tiles = Tiles::default();
         let map = tiles.insert_pane(Pane::Map);
-        let preview = tiles.insert_pane(Pane::Preview);
-        let root = tiles.insert_tab_tile(vec![map, preview]);
+        let root = tiles.insert_tab_tile(vec![map]);
         Self {
             tree: Tree::new(egui::Id::unique("workspace"), root, tiles),
             next_editor: 1,
@@ -290,6 +289,8 @@ impl Workspace {
             changed: false,
         };
         workspace.refresh_titles();
+        // Preview content is transient and is never part of WorkspaceState.
+        workspace.set_preview_visible(false);
         workspace
     }
 
@@ -347,7 +348,73 @@ impl Workspace {
         }
     }
 
+    pub fn set_preview_visible(&mut self, visible: bool) {
+        let preview = self
+            .tree
+            .tiles
+            .iter()
+            .find_map(|(id, tile)| matches!(tile, Tile::Pane(Pane::Preview)).then_some(*id));
+        if visible == preview.is_some() {
+            return;
+        }
+        if let Some(preview) = preview {
+            self.tree.remove_recursively(preview);
+            // Remove empty preview hosts and collapse their single-child splits,
+            // without merging unrelated tab groups or changing split shares.
+            self.tree.simplify(&SimplificationOptions {
+                prune_empty_tabs: true,
+                prune_empty_containers: true,
+                prune_single_child_containers: true,
+                all_panes_must_have_tabs: true,
+                ..SimplificationOptions::OFF
+            });
+        } else {
+            let map = self
+                .tree
+                .tiles
+                .iter()
+                .find_map(|(id, tile)| matches!(tile, Tile::Pane(Pane::Map)).then_some(*id))
+                .expect("workspace contains its map");
+            let map_parent = self.tree.tiles.parent_of(map);
+            let map_group = map_parent
+                .filter(|parent| {
+                    matches!(
+                        self.tree.tiles.get(*parent),
+                        Some(Tile::Container(Container::Tabs(_)))
+                    )
+                })
+                .unwrap_or(map);
+            let parent = self.tree.tiles.parent_of(map_group);
+            let left = if map_group == map {
+                self.tree.tiles.insert_tab_tile(vec![map])
+            } else {
+                map_group
+            };
+            let preview = self.tree.tiles.insert_pane(Pane::Preview);
+            let right = self.tree.tiles.insert_tab_tile(vec![preview]);
+            let split = self.tree.tiles.insert_container(Container::Linear(
+                egui_tiles::Linear::new_binary(
+                    egui_tiles::LinearDir::Horizontal,
+                    [left, right],
+                    2.0 / 3.0,
+                ),
+            ));
+            if let Some(parent) = parent {
+                let Some(Tile::Container(container)) = self.tree.tiles.get_mut(parent) else {
+                    unreachable!("workspace pane parent is a container");
+                };
+                let _ = container.replace_child(map_group, split);
+            } else {
+                self.tree.root = Some(split);
+            }
+        }
+        self.changed = true;
+    }
+
     pub fn activate_main_pane(&mut self, pane: MainPane) {
+        if matches!(pane, MainPane::Preview) {
+            self.set_preview_visible(true);
+        }
         let tile = self.tree.tiles.iter().find_map(|(id, tile)| {
             matches!(
                 (pane, tile),
@@ -557,6 +624,8 @@ impl<F: FnMut(&mut egui::Ui, &mut Pane)> Behavior<Pane> for WorkspaceBehavior<'_
     fn simplification_options(&self) -> SimplificationOptions {
         SimplificationOptions {
             all_panes_must_have_tabs: true,
+            // Keep the preview split scoped to the map's region.
+            join_nested_linear_containers: false,
             ..Default::default()
         }
     }
@@ -577,6 +646,119 @@ mod tests {
                 _ => None,
             })
             .expect("note exists")
+    }
+
+    fn pane_rects(workspace: &mut Workspace) -> HashMap<String, egui::Rect> {
+        let context = egui::Context::default();
+        let mut rects = HashMap::new();
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 800.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                workspace.ui(ui, |ui, pane| {
+                    let name = match pane {
+                        Pane::Map => "map".to_owned(),
+                        Pane::Preview => "preview".to_owned(),
+                        Pane::Editor { path, .. } => path.to_string_lossy().into_owned(),
+                    };
+                    rects.insert(name, ui.max_rect());
+                });
+            },
+        );
+        output.textures_delta.clear();
+        rects
+    }
+
+    #[test]
+    fn preview_opens_beside_map_and_closing_reclaims_only_its_split() {
+        let mut workspace = Workspace::default();
+        let full_map = pane_rects(&mut workspace)["map"];
+        workspace.set_preview_visible(true);
+        let opened = pane_rects(&mut workspace);
+        assert!((opened["map"].width() - 2.0 * opened["preview"].width()).abs() < 2.0);
+        workspace.set_preview_visible(false);
+        assert_eq!(pane_rects(&mut workspace)["map"], full_map);
+        workspace.open("/notes/first.md".into(), DocumentKind::Note);
+        workspace.open("/notes/second.md".into(), DocumentKind::Note);
+        let root = workspace.tree.root.unwrap();
+        let Some(Tile::Container(Container::Linear(split))) = workspace.tree.tiles.get_mut(root)
+        else {
+            panic!("map and editor groups are split");
+        };
+        split.shares.set_share(split.children[0], 3.0);
+        split.shares.set_share(split.children[1], 2.0);
+        let before = pane_rects(&mut workspace);
+        let original_tiles =
+            serde_json::to_value(workspace.snapshot()).unwrap()["tree"]["tiles"]["tiles"].clone();
+        assert!(!before.contains_key("preview"));
+        assert!(
+            original_tiles
+                .as_object()
+                .unwrap()
+                .values()
+                .all(|tile| tile["Pane"] != "Preview")
+        );
+
+        workspace.activate_main_pane(MainPane::Preview);
+        let opened = pane_rects(&mut workspace);
+        assert!(opened["map"].right() <= opened["preview"].left());
+        assert!((opened["map"].width() - 2.0 * opened["preview"].width()).abs() < 2.0);
+        assert_eq!(opened["/notes/second.md"], before["/notes/second.md"]);
+        assert!(opened["map"].width() < before["map"].width());
+
+        workspace.set_preview_visible(false);
+        assert_eq!(pane_rects(&mut workspace), before);
+        assert_eq!(
+            serde_json::to_value(workspace.snapshot()).unwrap()["tree"]["tiles"]["tiles"],
+            original_tiles,
+        );
+
+        workspace.activate_main_pane(MainPane::Preview);
+        assert_eq!(pane_rects(&mut workspace), opened);
+        workspace.set_preview_visible(true);
+        assert_eq!(pane_rects(&mut workspace), opened);
+    }
+
+    #[test]
+    fn restoring_legacy_tabbed_or_docked_preview_reclaims_space_and_keeps_documents() {
+        for legacy_tabs in [true, false] {
+            let mut workspace = Workspace::default();
+            let path = PathBuf::from("/missing/unsaved-note.md");
+            workspace.open(path.clone(), DocumentKind::Note);
+            let before = pane_rects(&mut workspace);
+            if legacy_tabs {
+                let map = workspace
+                    .tree
+                    .tiles
+                    .iter()
+                    .find_map(|(id, tile)| matches!(tile, Tile::Pane(Pane::Map)).then_some(*id))
+                    .unwrap();
+                let parent = workspace.tree.tiles.parent_of(map).unwrap();
+                let preview = workspace.tree.tiles.insert_pane(Pane::Preview);
+                let Some(Tile::Container(Container::Tabs(tabs))) =
+                    workspace.tree.tiles.get_mut(parent)
+                else {
+                    panic!("legacy map and preview share tabs");
+                };
+                tabs.add_child(preview);
+                tabs.active = Some(preview);
+            } else {
+                workspace.activate_main_pane(MainPane::Preview);
+            }
+            let saved = serde_json::to_vec(&workspace.snapshot()).unwrap();
+            let state = serde_json::from_slice::<WorkspaceState>(&saved).unwrap();
+            let mut restored = Workspace::restore(state);
+            assert_eq!(pane_rects(&mut restored), before);
+            assert!(restored.paths().eq([(path.as_path(), DocumentKind::Note)]));
+            let saved = serde_json::to_vec(&restored.snapshot()).unwrap();
+            let state = serde_json::from_slice::<WorkspaceState>(&saved).unwrap();
+            assert_eq!(pane_rects(&mut Workspace::restore(state)), before);
+        }
     }
 
     #[test]
@@ -610,6 +792,7 @@ mod tests {
     #[test]
     fn closing_a_split_note_preserves_other_panes_and_reopen_gets_new_host() {
         let mut workspace = Workspace::default();
+        workspace.set_preview_visible(true);
         let first = PathBuf::from("/notes/first.md");
         let second = PathBuf::from("/notes/second.md");
         workspace.open(first.clone(), DocumentKind::Note);
@@ -752,6 +935,11 @@ mod tests {
         value["tree"]["tiles"]["tiles"][editor] = serde_json::json!({"Pane": "Map"});
         cases.push(("duplicate required main pane", value));
         let mut value = original.clone();
+        for editor in &editor_keys {
+            value["tree"]["tiles"]["tiles"][editor] = serde_json::json!({"Pane": "Preview"});
+        }
+        cases.push(("duplicate preview panes", value));
+        let mut value = original.clone();
         value["tree"]["tiles"]["tiles"][&tab_key]["Container"]["Tabs"]["active"] = root.into();
         cases.push(("invalid active tab", value));
         let mut value = original.clone();
@@ -804,6 +992,8 @@ mod tests {
         let mut workspace = Workspace::default();
         frame(&mut workspace, &context);
         assert!(!frame(&mut workspace, &context));
+        workspace.set_preview_visible(false);
+        assert!(!frame(&mut workspace, &context));
         workspace.open(PathBuf::from("/missing/file.txt"), DocumentKind::File);
         assert!(frame(&mut workspace, &context));
         assert!(!frame(&mut workspace, &context));
@@ -812,6 +1002,12 @@ mod tests {
         workspace.activate_main_pane(MainPane::Preview);
         assert!(frame(&mut workspace, &context));
         workspace.activate_main_pane(MainPane::Preview);
+        assert!(!frame(&mut workspace, &context));
+        workspace.set_preview_visible(true);
+        assert!(!frame(&mut workspace, &context));
+        workspace.set_preview_visible(false);
+        assert!(frame(&mut workspace, &context));
+        workspace.set_preview_visible(false);
         assert!(!frame(&mut workspace, &context));
         workspace.close_editor(999);
         assert!(!frame(&mut workspace, &context));

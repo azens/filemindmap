@@ -266,13 +266,7 @@ fn directory_switch_keeps_dirty_file_note_tabs_split_and_undo_then_restores_save
         Notes::from_file(notes_file.clone()).get(&file),
         Some(ORIGINAL_NOTE)
     );
-    let labels = [
-        "思维导图",
-        "预览",
-        "sibling.txt",
-        "alpha.md",
-        "备注 · alpha.md",
-    ];
+    let labels = ["思维导图", "sibling.txt", "alpha.md", "备注 · alpha.md"];
     let tabs = labels.map(|label| (label, harness.get_by_label(label).rect()));
 
     enter_directory(&mut harness, &destination);
