@@ -250,6 +250,14 @@ fn narrow_high_dpi_keeps_commands_status_and_scale_recovery_reachable() {
             "opposing command groups must not overlap"
         );
         assert!(viewport.contains_rect(app.get_by_label("详情").rect()));
+        assert!(
+            app.state().toolbar_height <= 74.0,
+            "toolbar must fit two compact rows, not padded header bands"
+        );
+        assert!(
+            viewport.bottom() - app.get_by_label("详情").rect().top() <= 26.0,
+            "status content must sit in a compact bottom rail"
+        );
         let details = app.get_by_label("详情").rect();
         let path_text = app
             .output()
