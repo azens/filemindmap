@@ -41,110 +41,118 @@ impl App {
         previous_focus: Option<egui::Id>,
     ) -> f32 {
         let ctx = ui.ctx().clone();
-        let response = egui::Panel::top("bar").resizable(false).show(ui, |ui| {
-            if self.closing_window || self.modal_open() || modal_at_start {
-                ui.disable();
-            }
-            // Ghost controls stay compact; input fields elsewhere retain their borders.
-            ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::NONE;
-            ui.visuals_mut().widgets.hovered.bg_stroke = egui::Stroke::NONE;
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.add_space(lead);
-                if crate::workbench_style::primary_button(ui, "打开")
-                    .on_hover_text("切换工作区文件夹")
-                    .clicked()
-                {
-                    self.modal_return_focus = previous_focus;
-                    self.directory_open = true;
-                    self.quick_open.cancel();
-                    self.reassociation.close();
-                    self.menu = None;
+        let frame =
+            egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(8, 2));
+        let response = egui::Panel::top("bar")
+            .resizable(false)
+            .frame(frame)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 2.0);
+                ui.spacing_mut().button_padding = egui::vec2(8.0, 3.0);
+                ui.spacing_mut().interact_size.y = 24.0;
+                if self.closing_window || self.modal_open() || modal_at_start {
+                    ui.disable();
                 }
-                if ui
-                    .add(egui::Button::new("快速打开").frame_when_inactive(false))
-                    .on_hover_text("按名称或路径打开文件（Ctrl/Cmd+P）")
-                    .clicked()
-                {
-                    self.quick_open.open(&ctx, &self.root, self.opts);
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add(egui::Button::new("设置").frame_when_inactive(false))
-                        .on_hover_text("工作台偏好（Ctrl/Cmd+,）")
+                // Ghost controls stay compact; input fields elsewhere retain their borders.
+                ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::NONE;
+                ui.visuals_mut().widgets.hovered.bg_stroke = egui::Stroke::NONE;
+                ui.horizontal(|ui| {
+                    // Keep room for native traffic lights even below 100% interface scale.
+                    ui.set_min_height(32.0 / ctx.zoom_factor());
+                    ui.add_space(lead);
+                    if crate::workbench_style::primary_button(ui, "打开")
+                        .on_hover_text("切换工作区文件夹")
                         .clicked()
                     {
-                        self.open_settings(&ctx);
                         self.modal_return_focus = previous_focus;
+                        self.directory_open = true;
+                        self.quick_open.cancel();
+                        self.reassociation.close();
+                        self.menu = None;
                     }
-                    ui.menu_button("更多", |ui| {
-                        ui.weak("导图");
-                        if ui.button("重扫").clicked() {
-                            self.reload();
-                            ui.close();
-                        }
-                        if ui.button("收起").clicked() {
-                            self.collapse_all();
-                            ui.close();
-                        }
-                        if ui.button("适配导图").clicked() {
-                            self.request_fit = true;
-                            ui.close();
-                        }
-                        ui.separator();
-                        ui.weak("选中节点");
+                    if ui
+                        .add(egui::Button::new("快速打开").frame_when_inactive(false))
+                        .on_hover_text("按名称或路径打开文件（Ctrl/Cmd+P）")
+                        .clicked()
+                    {
+                        self.quick_open.open(&ctx, &self.root, self.opts);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
-                            .add_enabled(self.selected.is_some(), egui::Button::new("备注"))
-                            .on_hover_text("Ctrl/Cmd+E")
+                            .add(egui::Button::new("设置").frame_when_inactive(false))
+                            .on_hover_text("工作台偏好（Ctrl/Cmd+,）")
                             .clicked()
                         {
-                            self.pending_note = self.selected.clone();
-                            ui.close();
+                            self.open_settings(&ctx);
+                            self.modal_return_focus = previous_focus;
                         }
-                        if ui
-                            .add_enabled(
-                                self.selected.as_ref().is_some_and(|path| path.is_file()),
-                                egui::Button::new("编辑文件"),
+                        ui.menu_button("更多", |ui| {
+                            ui.weak("导图");
+                            if ui.button("重扫").clicked() {
+                                self.reload();
+                                ui.close();
+                            }
+                            if ui.button("收起").clicked() {
+                                self.collapse_all();
+                                ui.close();
+                            }
+                            if ui.button("适配导图").clicked() {
+                                self.request_fit = true;
+                                ui.close();
+                            }
+                            ui.separator();
+                            ui.weak("选中节点");
+                            if ui
+                                .add_enabled(self.selected.is_some(), egui::Button::new("备注"))
+                                .on_hover_text("Ctrl/Cmd+E")
+                                .clicked()
+                            {
+                                self.pending_note = self.selected.clone();
+                                ui.close();
+                            }
+                            if ui
+                                .add_enabled(
+                                    self.selected.as_ref().is_some_and(|path| path.is_file()),
+                                    egui::Button::new("编辑文件"),
+                                )
+                                .on_hover_text("Ctrl/Cmd+O")
+                                .clicked()
+                            {
+                                self.pending_file = self.selected.clone();
+                                ui.close();
+                            }
+                            if ui.button("重新关联文件…").clicked() {
+                                self.reassociation.open(self.selected.as_deref());
+                                self.modal_return_focus = previous_focus;
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui.button("工作区信息与快捷键").clicked() {
+                                self.modal_return_focus = previous_focus;
+                                self.details_open = true;
+                                self.reassociation.close();
+                                ui.close();
+                            }
+                        });
+                        if ui.available_width() > 220.0 {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(
+                                        self.root
+                                            .file_name()
+                                            .unwrap_or(self.root.as_os_str())
+                                            .to_string_lossy(),
+                                    )
+                                    .strong(),
+                                )
+                                .truncate(),
                             )
-                            .on_hover_text("Ctrl/Cmd+O")
-                            .clicked()
-                        {
-                            self.pending_file = self.selected.clone();
-                            ui.close();
-                        }
-                        if ui.button("重新关联文件…").clicked() {
-                            self.reassociation.open(self.selected.as_deref());
-                            self.modal_return_focus = previous_focus;
-                            ui.close();
-                        }
-                        ui.separator();
-                        if ui.button("工作区信息与快捷键").clicked() {
-                            self.modal_return_focus = previous_focus;
-                            self.details_open = true;
-                            self.reassociation.close();
-                            ui.close();
+                            .on_hover_text(self.root.to_string_lossy());
                         }
                     });
-                    if ui.available_width() > 220.0 {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(
-                                    self.root
-                                        .file_name()
-                                        .unwrap_or(self.root.as_os_str())
-                                        .to_string_lossy(),
-                                )
-                                .strong(),
-                            )
-                            .truncate(),
-                        )
-                        .on_hover_text(self.root.to_string_lossy());
-                    }
                 });
+                self.navigation_row(ui);
             });
-            self.navigation_row(ui);
-            ui.add_space(4.0);
-        });
         response.response.rect.height()
     }
 
@@ -176,7 +184,7 @@ impl App {
             egui::ScrollArea::horizontal()
                 .id_salt("directory_breadcrumbs")
                 .auto_shrink([false, true])
-                .max_height(ui.spacing().interact_size.y + 10.0)
+                .max_height(ui.spacing().interact_size.y)
                 .stick_to_right(true)
                 .show(ui, |ui| {
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
@@ -227,9 +235,15 @@ impl App {
         previous_focus: Option<egui::Id>,
     ) {
         let scale = ui.ctx().zoom_factor();
+        let frame =
+            egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(8, 2));
         egui::Panel::bottom("status")
             .resizable(false)
+            .frame(frame)
             .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 2.0);
+                ui.spacing_mut().button_padding = egui::vec2(6.0, 2.0);
+                ui.spacing_mut().interact_size.y = 18.0;
                 if self.modal_open() || modal_at_start {
                     ui.disable();
                 }
